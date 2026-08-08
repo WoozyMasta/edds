@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
-// Copyright (c) 2026 WoozyMasta
-// Source: github.com/woozymasta/edds
+// SPDX-FileCopyrightText: 2026 WoozyMasta
+// Source: https://github.com/woozymasta/edds
 
 /*
 Package edds implements Arma/DayZ EDDS (Enfusion DDS) container read/write
