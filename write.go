@@ -61,7 +61,13 @@ func WriteWithFormat(img image.Image, path string, format bcn.Format, maxMipMaps
 
 // WriteWithFormatAndCompression writes an EDDS file with the requested format.
 // maxMipMaps=0 means full chain. compress=false stores COPY blocks.
-func WriteWithFormatAndCompression(img image.Image, path string, format bcn.Format, maxMipMaps int, compress bool) error {
+func WriteWithFormatAndCompression(
+	img image.Image,
+	path string,
+	format bcn.Format,
+	maxMipMaps int,
+	compress bool,
+) error {
 	return writeWithOptions(img, path, &WriteOptions{
 		Format:     format,
 		MaxMipMaps: maxMipMaps,
@@ -228,6 +234,7 @@ func normalizeWriteOptions(opts *WriteOptions) WriteOptions {
 	if opts.Format != bcn.FormatUnknown {
 		cfg.Format = opts.Format
 	}
+
 	cfg.MaxMipMaps = opts.MaxMipMaps
 	cfg.SwizzleProfile = opts.SwizzleProfile
 	cfg.Compress = opts.Compress
@@ -306,9 +313,11 @@ func writeWithOptions(
 	if err != nil {
 		return err
 	}
+
 	if cfg.MaxMipMaps > 0 && cfg.MaxMipMaps < mipMapCount {
 		mipMapCount = cfg.MaxMipMaps
 	}
+
 	if mipMapCount < 1 {
 		mipMapCount = 1
 	}
@@ -320,6 +329,7 @@ func writeWithOptions(
 			if err != nil {
 				return err
 			}
+
 			mips[i] = swizzled
 		}
 	}
@@ -328,8 +338,9 @@ func writeWithOptions(
 	for i, mip := range mips {
 		data, _, _, err := bcn.EncodeImageWithOptions(mip, cfg.Format, cfg.EncodeOptions)
 		if err != nil {
-			return fmt.Errorf("%w: mipmap %d: %v", ErrCompressMipmap, i, err)
+			return fmt.Errorf("%w: mipmap %d: %w", ErrCompressMipmap, i, err)
 		}
+
 		payloads[i] = data
 	}
 
@@ -360,9 +371,11 @@ func (e *Encoder) writeWithOptions(
 	if err != nil {
 		return err
 	}
+
 	if cfg.MaxMipMaps > 0 && cfg.MaxMipMaps < mipMapCount {
 		mipMapCount = cfg.MaxMipMaps
 	}
+
 	if mipMapCount < 1 {
 		mipMapCount = 1
 	}
@@ -370,6 +383,7 @@ func (e *Encoder) writeWithOptions(
 	// BCn owns mip generation; using the Into variant lets batch encoders retain buffers.
 	e.mips = bcn.GenerateMipmapsInto(e.mips, img, mipMapCount, false)
 	mips := e.mips
+
 	if cfg.SwizzleProfile != SwizzleProfileNone {
 		e.swizzledMips = ensureImageSlots(e.swizzledMips, len(e.mips))
 		for i, mip := range e.mips {
@@ -377,18 +391,22 @@ func (e *Encoder) writeWithOptions(
 			if err != nil {
 				return err
 			}
+
 			e.swizzledMips[i] = swizzled
 		}
+
 		mips = e.swizzledMips
 	}
 
 	e.payloads = ensurePayloadSlots(e.payloads, len(mips))
 	payloads := e.payloads[:len(mips)]
+
 	for i, mip := range mips {
 		data, _, _, err := bcn.EncodeImageInto(payloads[i], mip, cfg.Format, cfg.EncodeOptions)
 		if err != nil {
-			return fmt.Errorf("%w: mipmap %d: %v", ErrCompressMipmap, i, err)
+			return fmt.Errorf("%w: mipmap %d: %w", ErrCompressMipmap, i, err)
 		}
+
 		payloads[i] = data
 	}
 
@@ -411,6 +429,7 @@ func writeFromBlocks(
 	if len(mipmaps) == 0 {
 		return ErrEmptyMipmaps
 	}
+
 	if format == bcn.FormatUnknown {
 		return ErrInvalidFormat
 	}
@@ -420,10 +439,12 @@ func writeFromBlocks(
 	if err != nil {
 		return err
 	}
+
 	h32, err := u32FromInt(height)
 	if err != nil {
 		return err
 	}
+
 	mip32, err := u32FromInt(len(mipmaps))
 	if err != nil {
 		return err
@@ -441,9 +462,11 @@ func writeFromBlocks(
 		mipW := mipDimension(width, i)
 		mipH := mipDimension(height, i)
 		expected := expectedDataLength(format, mipW, mipH)
+
 		if expected <= 0 {
 			return ErrInvalidFormat
 		}
+
 		if len(mip) != expected {
 			return fmt.Errorf("%w: mipmap %d: expected %d, got %d", ErrMipmapSizeMismatch, i, expected, len(mip))
 		}
@@ -451,41 +474,45 @@ func writeFromBlocks(
 		if compression.mode != CompressionNone {
 			block, err := compressBlockWithOptions(mip, compression)
 			if err != nil {
-				return fmt.Errorf("%w: mipmap %d: %v", ErrCompressMipmap, i, err)
+				return fmt.Errorf("%w: mipmap %d: %w", ErrCompressMipmap, i, err)
 			}
+
 			blocks[i] = block
 		} else {
 			size, err := i32FromInt(len(mip))
 			if err != nil {
 				return err
 			}
+
 			blocks[i] = &Block{Magic: BlockMagicCOPY, Size: size, Data: mip}
 		}
 	}
 
 	return writeFileAtomic(path, func(f *os.File) error {
 		if err := bcn.WriteDDSMagic(f); err != nil {
-			return fmt.Errorf("%w: %v", ErrWriteDDSMagic, err)
+			return fmt.Errorf("%w: %w", ErrWriteDDSMagic, err)
 		}
+
 		if err := bcn.WriteDDSHeader(f, header); err != nil {
-			return fmt.Errorf("%w: %v", ErrWriteDDSHeader, err)
+			return fmt.Errorf("%w: %w", ErrWriteDDSHeader, err)
 		}
 
 		// EDDS stores mip table entries from smallest to largest mip.
 		for i, v := range slices.Backward(blocks) {
 			block := v
-			if _, err := f.Write([]byte(block.Magic)); err != nil {
-				return fmt.Errorf("%w: mipmap %d: %v", ErrWriteBlockMagic, i, err)
+			if _, err := f.WriteString(block.Magic); err != nil {
+				return fmt.Errorf("%w: mipmap %d: %w", ErrWriteBlockMagic, i, err)
 			}
+
 			if err := binary.Write(f, binary.LittleEndian, block.Size); err != nil {
-				return fmt.Errorf("%w: mipmap %d: %v", ErrWriteBlockSize, i, err)
+				return fmt.Errorf("%w: mipmap %d: %w", ErrWriteBlockSize, i, err)
 			}
 		}
 
 		// Payload order mirrors the table order.
 		for i, v := range slices.Backward(blocks) {
 			if err := writeBlockData(f, v); err != nil {
-				return fmt.Errorf("%w: mipmap %d: %v", ErrWriteBlockData, i, err)
+				return fmt.Errorf("%w: mipmap %d: %w", ErrWriteBlockData, i, err)
 			}
 		}
 
@@ -504,6 +531,7 @@ func (e *Encoder) writeFromBlocks(
 	if len(mipmaps) == 0 {
 		return ErrEmptyMipmaps
 	}
+
 	if format == bcn.FormatUnknown {
 		return ErrInvalidFormat
 	}
@@ -512,10 +540,12 @@ func (e *Encoder) writeFromBlocks(
 	if err != nil {
 		return err
 	}
+
 	h32, err := u32FromInt(height)
 	if err != nil {
 		return err
 	}
+
 	mip32, err := u32FromInt(len(mipmaps))
 	if err != nil {
 		return err
@@ -530,13 +560,16 @@ func (e *Encoder) writeFromBlocks(
 	e.blocks = ensureBlockSlots(e.blocks, len(mipmaps))
 	e.blockPayloads = ensurePayloadSlots(e.blockPayloads, len(mipmaps))
 	blocks := e.blocks[:len(mipmaps)]
+
 	for i, mip := range mipmaps {
 		mipW := mipDimension(width, i)
 		mipH := mipDimension(height, i)
 		expected := expectedDataLength(format, mipW, mipH)
+
 		if expected <= 0 {
 			return ErrInvalidFormat
 		}
+
 		if len(mip) != expected {
 			return fmt.Errorf("%w: mipmap %d: expected %d, got %d", ErrMipmapSizeMismatch, i, expected, len(mip))
 		}
@@ -544,8 +577,9 @@ func (e *Encoder) writeFromBlocks(
 		if compression.mode != CompressionNone {
 			block, payload, err := e.compressor.compressBlock(e.blockPayloads[i], mip, compression)
 			if err != nil {
-				return fmt.Errorf("%w: mipmap %d: %v", ErrCompressMipmap, i, err)
+				return fmt.Errorf("%w: mipmap %d: %w", ErrCompressMipmap, i, err)
 			}
+
 			e.blockPayloads[i] = payload
 			blocks[i] = block
 		} else {
@@ -553,32 +587,35 @@ func (e *Encoder) writeFromBlocks(
 			if err != nil {
 				return err
 			}
+
 			blocks[i] = &Block{Magic: BlockMagicCOPY, Size: size, Data: mip}
 		}
 	}
 
 	if err := bcn.WriteDDSMagic(w); err != nil {
-		return fmt.Errorf("%w: %v", ErrWriteDDSMagic, err)
+		return fmt.Errorf("%w: %w", ErrWriteDDSMagic, err)
 	}
+
 	if err := bcn.WriteDDSHeader(w, header); err != nil {
-		return fmt.Errorf("%w: %v", ErrWriteDDSHeader, err)
+		return fmt.Errorf("%w: %w", ErrWriteDDSHeader, err)
 	}
 
 	// EDDS stores mip table entries from smallest to largest mip.
 	for i, v := range slices.Backward(blocks) {
 		block := v
 		if _, err := w.Write([]byte(block.Magic)); err != nil {
-			return fmt.Errorf("%w: mipmap %d: %v", ErrWriteBlockMagic, i, err)
+			return fmt.Errorf("%w: mipmap %d: %w", ErrWriteBlockMagic, i, err)
 		}
+
 		if err := binary.Write(w, binary.LittleEndian, block.Size); err != nil {
-			return fmt.Errorf("%w: mipmap %d: %v", ErrWriteBlockSize, i, err)
+			return fmt.Errorf("%w: mipmap %d: %w", ErrWriteBlockSize, i, err)
 		}
 	}
 
 	// Payload order mirrors the table order.
 	for i, v := range slices.Backward(blocks) {
 		if err := writeBlockData(w, v); err != nil {
-			return fmt.Errorf("%w: mipmap %d: %v", ErrWriteBlockData, i, err)
+			return fmt.Errorf("%w: mipmap %d: %w", ErrWriteBlockData, i, err)
 		}
 	}
 
@@ -591,6 +628,7 @@ func ensurePayloadSlots(slots [][]byte, n int) [][]byte {
 	if cap(slots) < n {
 		next := make([][]byte, n)
 		copy(next, slots)
+
 		return next
 	}
 
@@ -603,6 +641,7 @@ func ensureBlockSlots(slots []*Block, n int) []*Block {
 	if cap(slots) < n {
 		next := make([]*Block, n)
 		copy(next, slots)
+
 		return next
 	}
 

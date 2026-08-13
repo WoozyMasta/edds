@@ -42,7 +42,6 @@ func TestCompressRoundTrip(t *testing.T) {
 		{Mode: CompressionLZ4HC},
 		{Mode: CompressionLZ4HC, HCLevel: 9},
 	} {
-		compressionOpts := compressionOpts
 		t.Run(compressionOpts.Mode.String(), func(t *testing.T) {
 			compression, err := normalizeCompressionOptions(compressionOpts, true)
 			if err != nil {
@@ -50,12 +49,14 @@ func TestCompressRoundTrip(t *testing.T) {
 			}
 
 			var compressor blockCompressor
+
 			block, _, err := compressor.compressBlock(nil, data, compression)
 			if err != nil {
 				t.Fatalf("compressBlockWithOptions: %v", err)
 			}
 
 			var decompressor blockDecompressor
+
 			out, err := decompressor.decompressBlock(nil, block, len(data))
 			if err != nil {
 				t.Fatalf("decompressBlock: %v", err)
@@ -89,8 +90,9 @@ func TestCompressInvalidOptions(t *testing.T) {
 
 func TestWriteRead(t *testing.T) {
 	img := image.NewNRGBA(image.Rect(0, 0, 8, 8))
-	for y := 0; y < 8; y++ {
-		for x := 0; x < 8; x++ {
+
+	for y := range 8 {
+		for x := range 8 {
 			img.Set(x, y, color.NRGBA{R: uint8(x * 30), G: uint8(y * 30), B: 100, A: 255})
 		}
 	}
@@ -120,6 +122,7 @@ func TestWriteRead(t *testing.T) {
 		// dump file for quick inspection when debugging
 		_ = os.WriteFile(filepath.Join(dir, "got.raw"), gotImg.Pix, 0o644)
 		_ = os.WriteFile(filepath.Join(dir, "want.raw"), img.Pix, 0o644)
+
 		t.Fatalf("pixel mismatch")
 	}
 }
@@ -128,11 +131,12 @@ func TestStreamEncodeDecode(t *testing.T) {
 	t.Parallel()
 
 	img := image.NewNRGBA(image.Rect(0, 0, 8, 8))
-	for y := 0; y < 8; y++ {
-		for x := 0; x < 8; x++ {
+
+	for y := range 8 {
+		for x := range 8 {
 			img.Set(x, y, color.NRGBA{
-				R: uint8(x * 20), //nolint:gosec // bounded
-				G: uint8(y * 20), //nolint:gosec // bounded
+				R: uint8(x * 20),
+				G: uint8(y * 20),
 				B: 80,
 				A: 255,
 			})
@@ -140,6 +144,7 @@ func TestStreamEncodeDecode(t *testing.T) {
 	}
 
 	var buf bytes.Buffer
+
 	if err := EncodeWithOptions(&buf, img, &WriteOptions{
 		Format:     bcn.FormatBGRA8,
 		MaxMipMaps: 1,
@@ -159,6 +164,7 @@ func TestStreamEncodeDecode(t *testing.T) {
 	if !ok {
 		t.Fatalf("expected *image.NRGBA, got %T", got)
 	}
+
 	if !bytes.Equal(gotNRGBA.Pix, img.Pix) {
 		t.Fatalf("stream round-trip pixel mismatch")
 	}
@@ -168,7 +174,9 @@ func TestDecodeNonSeekableStream(t *testing.T) {
 	t.Parallel()
 
 	img := benchImage(128, 128)
+
 	var buf bytes.Buffer
+
 	if err := EncodeWithOptions(&buf, img, &WriteOptions{
 		Format:      bcn.FormatBGRA8,
 		MaxMipMaps:  1,
@@ -181,10 +189,12 @@ func TestDecodeNonSeekableStream(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Decode: %v", err)
 	}
+
 	gotNRGBA, ok := got.(*image.NRGBA)
 	if !ok {
 		t.Fatalf("expected *image.NRGBA, got %T", got)
 	}
+
 	if !bytes.Equal(gotNRGBA.Pix, img.Pix) {
 		t.Fatalf("non-seekable stream round-trip pixel mismatch")
 	}
@@ -194,7 +204,9 @@ func TestCurrentBlockTableErrorsDoNotFallbackToLegacy(t *testing.T) {
 	t.Parallel()
 
 	img := image.NewNRGBA(image.Rect(0, 0, 4, 4))
+
 	var buf bytes.Buffer
+
 	if err := EncodeWithOptions(&buf, img, &WriteOptions{
 		Format:      bcn.FormatBGRA8,
 		MaxMipMaps:  1,
@@ -209,9 +221,11 @@ func TestCurrentBlockTableErrorsDoNotFallbackToLegacy(t *testing.T) {
 
 	assertCurrentBlockTableError := func(t *testing.T, err error) {
 		t.Helper()
+
 		if !errors.Is(err, ErrDecompressBlock) {
 			t.Fatalf("error = %v, want ErrDecompressBlock", err)
 		}
+
 		if errors.Is(err, ErrParseSingleBlock) {
 			t.Fatalf("error unexpectedly fell back to legacy parser: %v", err)
 		}
@@ -224,14 +238,16 @@ func TestCurrentBlockTableErrorsDoNotFallbackToLegacy(t *testing.T) {
 	if err := os.WriteFile(path, data, 0o600); err != nil {
 		t.Fatalf("WriteFile: %v", err)
 	}
+
 	_, err = Read(path)
 	assertCurrentBlockTableError(t, err)
 }
 
 func TestWriteWithFormatAndOptions(t *testing.T) {
 	img := image.NewNRGBA(image.Rect(0, 0, 16, 16))
-	for y := 0; y < 16; y++ {
-		for x := 0; x < 16; x++ {
+
+	for y := range 16 {
+		for x := range 16 {
 			img.Set(x, y, color.NRGBA{R: uint8(x * 10), G: uint8(y * 10), B: 100, A: 255})
 		}
 	}
@@ -256,6 +272,7 @@ func TestWriteWithFormatAndOptions(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadConfig: %v", err)
 	}
+
 	if cfg.Width != 16 || cfg.Height != 16 {
 		t.Fatalf("unexpected size: %dx%d", cfg.Width, cfg.Height)
 	}
@@ -274,18 +291,39 @@ func TestWriteFromBlocksWithCompressionValidation(t *testing.T) {
 		mips    [][]byte
 		wantErr error
 	}{
-		{name: "empty-mips", format: bcn.FormatDXT1, width: 4, height: 4, mips: nil, wantErr: ErrEmptyMipmaps},
-		{name: "unknown-format", format: bcn.FormatUnknown, width: 4, height: 4, mips: [][]byte{validDXT1}, wantErr: ErrInvalidFormat},
-		{name: "mipmap-size-mismatch", format: bcn.FormatDXT1, width: 4, height: 4, mips: [][]byte{make([]byte, 7)}, wantErr: ErrMipmapSizeMismatch},
+		{
+			name:    "empty-mips",
+			format:  bcn.FormatDXT1,
+			width:   4,
+			height:  4,
+			mips:    nil,
+			wantErr: ErrEmptyMipmaps,
+		},
+		{
+			name:    "unknown-format",
+			format:  bcn.FormatUnknown,
+			width:   4,
+			height:  4,
+			mips:    [][]byte{validDXT1},
+			wantErr: ErrInvalidFormat,
+		},
+		{
+			name:    "mipmap-size-mismatch",
+			format:  bcn.FormatDXT1,
+			width:   4,
+			height:  4,
+			mips:    [][]byte{make([]byte, 7)},
+			wantErr: ErrMipmapSizeMismatch,
+		},
 	}
 
 	for _, tc := range tests {
-		tc := tc
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
 			path := filepath.Join(t.TempDir(), "out.edds")
 			err := WriteFromBlocksWithCompression(path, tc.format, tc.width, tc.height, tc.mips, true)
+
 			if !errors.Is(err, tc.wantErr) {
 				t.Fatalf("expected error %v, got %v", tc.wantErr, err)
 			}
@@ -297,11 +335,12 @@ func TestEncodeFromBlocksWithCompression(t *testing.T) {
 	t.Parallel()
 
 	img := image.NewNRGBA(image.Rect(0, 0, 8, 8))
-	for y := 0; y < 8; y++ {
-		for x := 0; x < 8; x++ {
+
+	for y := range 8 {
+		for x := range 8 {
 			img.Set(x, y, color.NRGBA{
-				R: uint8(x * 20), //nolint:gosec // bounded
-				G: uint8(y * 20), //nolint:gosec // bounded
+				R: uint8(x * 20),
+				G: uint8(y * 20),
 				B: 90,
 				A: 255,
 			})
@@ -314,6 +353,7 @@ func TestEncodeFromBlocksWithCompression(t *testing.T) {
 	}
 
 	var buf bytes.Buffer
+
 	if err := EncodeFromBlocksWithCompression(&buf, bcn.FormatBGRA8, 8, 8, [][]byte{payload}, false); err != nil {
 		t.Fatalf("EncodeFromBlocksWithCompression: %v", err)
 	}
@@ -327,6 +367,7 @@ func TestEncodeFromBlocksWithCompression(t *testing.T) {
 	if !ok {
 		t.Fatalf("expected *image.NRGBA, got %T", got)
 	}
+
 	if !bytes.Equal(gotNRGBA.Pix, img.Pix) {
 		t.Fatalf("stream blocks round-trip pixel mismatch")
 	}
@@ -457,7 +498,6 @@ func TestDetectFormatTable(t *testing.T) {
 	}
 
 	for _, tc := range tests {
-		tc := tc
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
@@ -494,7 +534,6 @@ func TestExpectedDataLengthTable(t *testing.T) {
 	}
 
 	for _, tc := range tests {
-		tc := tc
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
@@ -525,18 +564,26 @@ func TestWorkbenchCorpus(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			path := filepath.Join("testdata", "corpus", tc.file)
+
 			f, err := os.Open(path)
 			if err != nil {
 				t.Fatalf("Open: %v", err)
 			}
+
 			header, dx10, err := readEDDSHeaders(f)
 			_ = f.Close()
+
 			if err != nil {
 				t.Fatalf("readEDDSHeaders: %v", err)
 			}
+
 			if header.Width != 256 || header.Height != 256 || header.MipMapCount != 9 {
-				t.Fatalf("header = %dx%d, %d mips; want 256x256, 9 mips", header.Width, header.Height, header.MipMapCount)
+				t.Fatalf(
+					"header = %dx%d, %d mips; want 256x256, 9 mips",
+					header.Width, header.Height, header.MipMapCount,
+				)
 			}
+
 			if got := detectFormat(header, dx10); got != tc.format {
 				t.Fatalf("detectFormat() = %v, want %v", got, tc.format)
 			}
@@ -545,6 +592,7 @@ func TestWorkbenchCorpus(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Read: %v", err)
 			}
+
 			if got := img.Bounds(); got != image.Rect(0, 0, 256, 256) {
 				t.Fatalf("bounds = %v, want 256x256", got)
 			}
@@ -564,6 +612,7 @@ func TestDecodeRejectsUnsupportedDX10TextureTypes(t *testing.T) {
 		miscFlagOffset          = dx10Offset + 8
 		arraySizeOffset         = dx10Offset + 12
 	)
+
 	tests := []struct {
 		name   string
 		offset int
@@ -608,6 +657,7 @@ func TestCalculateMipMapCount(t *testing.T) {
 			if err != nil {
 				t.Fatalf("calculateMipMapCount: %v", err)
 			}
+
 			if got != tc.want {
 				t.Fatalf("calculateMipMapCount(%d, %d) = %d, want %d", tc.width, tc.height, got, tc.want)
 			}
@@ -622,15 +672,27 @@ func TestReadLimits(t *testing.T) {
 	if err != nil {
 		t.Fatalf("normalizeReadLimits: %v", err)
 	}
+
 	wantInputBytes := min(int64(2<<30), int64(maxInt-1))
-	if defaults.maxBlockBytes != 1<<30 || defaults.maxDecodedBytes != 1<<30 || defaults.maxImageBytes != 1<<30 || defaults.maxInputBytes != wantInputBytes {
+	if defaults.maxBlockBytes != 1<<30 ||
+		defaults.maxDecodedBytes != 1<<30 ||
+		defaults.maxImageBytes != 1<<30 ||
+		defaults.maxInputBytes != wantInputBytes {
 		t.Fatalf("unexpected defaults: %+v", defaults)
 	}
 
-	if _, err := normalizeReadLimits(&ReadOptions{MaxBlockBytes: -1}); !errors.Is(err, ErrInvalidReadOptions) {
+	if _, err := normalizeReadLimits(
+		&ReadOptions{MaxBlockBytes: -1},
+	); !errors.Is(err, ErrInvalidReadOptions) {
 		t.Fatalf("negative limit error = %v, want ErrInvalidReadOptions", err)
 	}
-	if _, err := normalizeReadLimits(&ReadOptions{MaxMipMaps: defaultMaxReadMipMaps + 1}); !errors.Is(err, ErrInvalidReadOptions) {
+
+	if _, err := normalizeReadLimits(
+		&ReadOptions{MaxMipMaps: defaultMaxReadMipMaps + 1},
+	); !errors.Is(
+		err,
+		ErrInvalidReadOptions,
+	) {
 		t.Fatalf("mipmap option error = %v, want ErrInvalidReadOptions", err)
 	}
 
@@ -639,24 +701,55 @@ func TestReadLimits(t *testing.T) {
 		t.Fatalf("mipmap limit error = %v, want ErrReadLimitExceeded", err)
 	}
 
-	if _, err := expectedReadDataLength(bcn.FormatRGBA8, 16*1024, 16*1024, defaults); err != nil {
+	if _, err := expectedReadDataLength(
+		bcn.FormatRGBA8, 16*1024, 16*1024, defaults,
+	); err != nil {
 		t.Fatalf("16K RGBA default limit: %v", err)
 	}
-	if _, err := expectedReadDataLength(bcn.FormatRGBA8, 4, 4, readLimits{maxDecodedBytes: 1}); !errors.Is(err, ErrReadLimitExceeded) {
+
+	if _, err := expectedReadDataLength(
+		bcn.FormatRGBA8,
+		4,
+		4,
+		readLimits{maxDecodedBytes: 1},
+	); !errors.Is(
+		err,
+		ErrReadLimitExceeded,
+	) {
 		t.Fatalf("decoded size limit error = %v, want ErrReadLimitExceeded", err)
 	}
-	if _, err := expectedReadDataLength(bcn.FormatDXT1, 4, 4, readLimits{maxDecodedBytes: 1024, maxImageBytes: 1}); !errors.Is(err, ErrReadLimitExceeded) {
+
+	if _, err := expectedReadDataLength(
+		bcn.FormatDXT1,
+		4,
+		4,
+		readLimits{maxDecodedBytes: 1024, maxImageBytes: 1},
+	); !errors.Is(
+		err,
+		ErrReadLimitExceeded,
+	) {
 		t.Fatalf("image size limit error = %v, want ErrReadLimitExceeded", err)
 	}
-	if _, err := expectedDataLengthChecked(bcn.FormatBC7, int(^uint32(0)), int(^uint32(0))); !errors.Is(err, ErrSizeOverflow) {
+
+	if _, err := expectedDataLengthChecked(
+		bcn.FormatBC7,
+		int(^uint32(0)),
+		int(^uint32(0)),
+	); !errors.Is(
+		err,
+		ErrSizeOverflow,
+	) {
 		t.Fatalf("overflow error = %v, want ErrSizeOverflow", err)
 	}
 
 	var blockTable bytes.Buffer
+
 	_, _ = blockTable.WriteString(BlockMagicCOPY)
+
 	if err := binary.Write(&blockTable, binary.LittleEndian, int32(1025)); err != nil {
 		t.Fatalf("write block size: %v", err)
 	}
+
 	_, _, _, err = readLargestMipFromBlocks(
 		bytes.NewReader(blockTable.Bytes()),
 		&bcn.DDSHeader{Width: 4, Height: 4},
@@ -680,6 +773,7 @@ func TestReadBlockTableErrors(t *testing.T) {
 		t.Parallel()
 
 		var buf bytes.Buffer
+
 		_, _ = buf.WriteString("ABCD")
 		_ = binary.Write(&buf, binary.LittleEndian, int32(8))
 
@@ -693,6 +787,7 @@ func TestReadBlockTableErrors(t *testing.T) {
 		t.Parallel()
 
 		var buf bytes.Buffer
+
 		_, _ = buf.WriteString(BlockMagicCOPY)
 		_ = binary.Write(&buf, binary.LittleEndian, int32(-1))
 
@@ -707,11 +802,12 @@ func TestWriteWithFormatAndCompressionCOPYPath(t *testing.T) {
 	t.Parallel()
 
 	img := image.NewNRGBA(image.Rect(0, 0, 8, 8))
-	for y := 0; y < 8; y++ {
-		for x := 0; x < 8; x++ {
+
+	for y := range 8 {
+		for x := range 8 {
 			img.Set(x, y, color.NRGBA{
-				R: uint8(x * 20), //nolint:gosec // bounded
-				G: uint8(y * 20), //nolint:gosec // bounded
+				R: uint8(x * 20),
+				G: uint8(y * 20),
 				B: 90,
 				A: 255,
 			})
@@ -732,6 +828,7 @@ func TestWriteWithFormatAndCompressionCOPYPath(t *testing.T) {
 	if !ok {
 		t.Fatalf("expected *image.NRGBA, got %T", got)
 	}
+
 	if !bytes.Equal(gotNRGBA.Pix, img.Pix) {
 		t.Fatalf("COPY path pixel mismatch")
 	}
@@ -747,32 +844,39 @@ func TestWriteFileAtomic(t *testing.T) {
 
 	writeErr := errors.New("write failed")
 	err := writeFileAtomic(path, func(f *os.File) error {
-		if _, err := f.Write([]byte("partial")); err != nil {
+		if _, err := f.WriteString("partial"); err != nil {
 			return err
 		}
+
 		return writeErr
 	})
+
 	if !errors.Is(err, writeErr) {
 		t.Fatalf("writeFileAtomic error = %v, want write error", err)
 	}
+
 	data, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatalf("ReadFile after failed write: %v", err)
 	}
+
 	if string(data) != "original" {
 		t.Fatalf("file after failed write = %q, want original", data)
 	}
 
 	if err := writeFileAtomic(path, func(f *os.File) error {
-		_, err := f.Write([]byte("replacement"))
+		_, err := f.WriteString("replacement")
+
 		return err
 	}); err != nil {
 		t.Fatalf("writeFileAtomic replacement: %v", err)
 	}
+
 	data, err = os.ReadFile(path)
 	if err != nil {
 		t.Fatalf("ReadFile after replacement: %v", err)
 	}
+
 	if string(data) != "replacement" {
 		t.Fatalf("file after replacement = %q, want replacement", data)
 	}
@@ -781,6 +885,7 @@ func TestWriteFileAtomic(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Glob: %v", err)
 	}
+
 	if len(tempFiles) != 0 {
 		t.Fatalf("temporary files remain: %v", tempFiles)
 	}

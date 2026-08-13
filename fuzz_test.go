@@ -37,7 +37,9 @@ func FuzzDecompressBlock(f *testing.F) {
 	for i := range raw {
 		raw[i] = byte(i / 64)
 	}
+
 	var compressor blockCompressor
+
 	block, _, err := compressor.compressBlock(nil, raw, normalizedCompressionOptions{
 		mode:      CompressionLZ4,
 		minRatio:  1.0 / 0.85,
@@ -51,6 +53,7 @@ func FuzzDecompressBlock(f *testing.F) {
 		if len(magic) > 16 || len(data) > 64*1024 {
 			t.Skip()
 		}
+
 		if expectedSize < 0 || expectedSize > 64*1024 {
 			t.Skip()
 		}
@@ -62,6 +65,7 @@ func FuzzDecompressBlock(f *testing.F) {
 		}
 
 		var decompressor blockDecompressor
+
 		_, _ = decompressor.decompressBlock(nil, block, expectedSize)
 	})
 }

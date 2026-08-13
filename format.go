@@ -19,18 +19,25 @@ func detectFormat(header *bcn.DDSHeader, dx10 *bcn.DDSHeaderDX10) bcn.Format {
 		switch fourCCStr {
 		case "DXT1":
 			return bcn.FormatDXT1
+
 		case "DXT2", "DXT3":
 			return bcn.FormatDXT3
+
 		case "DXT4", "DXT5":
 			return bcn.FormatDXT5
+
 		case "ATI1", "BC4U":
 			return bcn.FormatBC4
+
 		case "BC4S":
 			return bcn.FormatBC4S
+
 		case "ATI2", "BC5U":
 			return bcn.FormatBC5
+
 		case "BC5S":
 			return bcn.FormatBC5S
+
 		default:
 			return bcn.FormatUnknown
 		}
@@ -41,11 +48,13 @@ func detectFormat(header *bcn.DDSHeader, dx10 *bcn.DDSHeaderDX10) bcn.Format {
 			pf.GBitMask == 0 && pf.BBitMask == 0 && pf.ABitMask == 0 {
 			return bcn.FormatR8
 		}
+
 		if (pf.Flags&bcn.DDSPFAlphaPixels != 0) && pf.RGBBitCount == 32 {
 			if pf.RBitMask == 0x000000ff && pf.GBitMask == 0x0000ff00 &&
 				pf.BBitMask == 0x00ff0000 && pf.ABitMask == 0xff000000 {
 				return bcn.FormatRGBA8
 			}
+
 			if pf.RBitMask == 0x00ff0000 && pf.GBitMask == 0x0000ff00 &&
 				pf.BBitMask == 0x000000ff && pf.ABitMask == 0xff000000 {
 				return bcn.FormatBGRA8
@@ -58,6 +67,7 @@ func detectFormat(header *bcn.DDSHeader, dx10 *bcn.DDSHeaderDX10) bcn.Format {
 			pf.GBitMask == 0 && pf.BBitMask == 0 && pf.ABitMask == 0 {
 			return bcn.FormatR8
 		}
+
 		if (pf.Flags&bcn.DDSPFAlphaPixels != 0) && pf.RGBBitCount == 16 &&
 			pf.RBitMask == 0x000000ff && pf.GBitMask == 0 && pf.BBitMask == 0 &&
 			pf.ABitMask == 0x0000ff00 {
@@ -78,44 +88,64 @@ func mapDxgiFormat(dxgiFormat uint32) bcn.Format {
 	switch dxgiFormat {
 	case 71, 72:
 		return bcn.FormatDXT1
+
 	case 74, 75:
 		return bcn.FormatDXT3
+
 	case 77, 78:
 		return bcn.FormatDXT5
+
 	case 80:
 		return bcn.FormatBC4
+
 	case 81:
 		return bcn.FormatBC4S
+
 	case 83:
 		return bcn.FormatBC5
+
 	case 84:
 		return bcn.FormatBC5S
+
 	case 87, 91:
 		return bcn.FormatBGRA8
+
 	case 88, 93:
 		return bcn.FormatBGRX8
+
 	case 98, 99:
 		return bcn.FormatBC7
+
 	case 24:
 		return bcn.FormatRGB10A2
+
 	case 28, 29:
 		return bcn.FormatRGBA8
+
 	case 49:
 		return bcn.FormatRG8
+
 	case 51:
 		return bcn.FormatRG8S
+
 	case 61:
 		return bcn.FormatR8
+
 	case 63:
 		return bcn.FormatR8S
+
 	case 65:
 		return bcn.FormatA8
+
 	case 85:
 		return bcn.FormatRGB565
+
 	case 86:
 		return bcn.FormatRGBA5551
+
 	case 115:
 		return bcn.FormatRGBA4444
+
 	default:
 		return bcn.FormatUnknown
 	}
@@ -149,19 +179,25 @@ func expectedDataLengthChecked(format bcn.Format, width, height int) (int, error
 
 	w := uint64(width)
 	h := uint64(height)
+
 	var size uint64
 
 	switch format {
 	case bcn.FormatDXT1, bcn.FormatBC4, bcn.FormatBC4S:
 		size = checkedDataLength((w+3)/4, (h+3)/4, 8)
+
 	case bcn.FormatDXT3, bcn.FormatDXT5, bcn.FormatBC5, bcn.FormatBC5S, bcn.FormatBC7:
 		size = checkedDataLength((w+3)/4, (h+3)/4, 16)
+
 	case bcn.FormatRGBA8, bcn.FormatBGRA8, bcn.FormatBGRX8, bcn.FormatRGB10A2:
 		size = checkedDataLength(w, h, 4)
+
 	case bcn.FormatR8, bcn.FormatR8S, bcn.FormatA8:
 		size = checkedDataLength(w, h)
+
 	case bcn.FormatRG8, bcn.FormatRG8S, bcn.FormatRGB565, bcn.FormatRGBA5551, bcn.FormatRGBA4444:
 		size = checkedDataLength(w, h, 2)
+
 	default:
 		return 0, ErrInvalidFormat
 	}
@@ -180,6 +216,7 @@ func checkedDataLength(factors ...uint64) uint64 {
 		if factor == 0 || product > ^uint64(0)/factor {
 			return 0
 		}
+
 		product *= factor
 	}
 
@@ -205,6 +242,7 @@ func makeDDSHeader(width, height, mipMapCount uint32, format bcn.Format) (*bcn.D
 	// Set only the caps/flags used by Enfusion readers; extra DDS fields stay zeroed.
 	flags := uint32(bcn.DDSFlagCaps | bcn.DDSFlagHeight | bcn.DDSFlagWidth | bcn.DDSFlagPixelFormat)
 	caps := uint32(bcn.DDSCapsTexture)
+
 	if mipMapCount > 1 {
 		flags |= bcn.DDSFlagMipmapCount
 		caps |= bcn.DDSCapsComplex | bcn.DDSCapsMipmap
@@ -228,22 +266,27 @@ func makeDDSHeader(width, height, mipMapCount uint32, format bcn.Format) (*bcn.D
 		hdr.Flags |= bcn.DDSFlagLinearSize
 		hdr.PixelFormat.Flags = bcn.DDSPFFourCC
 		hdr.PixelFormat.FourCC = makeFourCC('D', 'X', 'T', '1')
+
 	case bcn.FormatDXT3:
 		hdr.Flags |= bcn.DDSFlagLinearSize
 		hdr.PixelFormat.Flags = bcn.DDSPFFourCC
 		hdr.PixelFormat.FourCC = makeFourCC('D', 'X', 'T', '3')
+
 	case bcn.FormatDXT5:
 		hdr.Flags |= bcn.DDSFlagLinearSize
 		hdr.PixelFormat.Flags = bcn.DDSPFFourCC
 		hdr.PixelFormat.FourCC = makeFourCC('D', 'X', 'T', '5')
+
 	case bcn.FormatBC4:
 		hdr.Flags |= bcn.DDSFlagLinearSize
 		hdr.PixelFormat.Flags = bcn.DDSPFFourCC
 		hdr.PixelFormat.FourCC = makeFourCC('A', 'T', 'I', '1')
+
 	case bcn.FormatBC5:
 		hdr.Flags |= bcn.DDSFlagLinearSize
 		hdr.PixelFormat.Flags = bcn.DDSPFFourCC
 		hdr.PixelFormat.FourCC = makeFourCC('A', 'T', 'I', '2')
+
 	case bcn.FormatRGBA8:
 		hdr.Flags |= bcn.DDSFlagPitch
 		hdr.PixelFormat.Flags = bcn.DDSPFRGB | bcn.DDSPFAlphaPixels
@@ -253,6 +296,7 @@ func makeDDSHeader(width, height, mipMapCount uint32, format bcn.Format) (*bcn.D
 		hdr.PixelFormat.BBitMask = 0x00ff0000
 		hdr.PixelFormat.ABitMask = 0xff000000
 		hdr.PitchOrLinearSize = width * 4
+
 	case bcn.FormatBGRA8:
 		hdr.Flags |= bcn.DDSFlagPitch
 		hdr.PixelFormat.Flags = bcn.DDSPFRGB | bcn.DDSPFAlphaPixels
@@ -262,6 +306,7 @@ func makeDDSHeader(width, height, mipMapCount uint32, format bcn.Format) (*bcn.D
 		hdr.PixelFormat.BBitMask = 0x000000ff
 		hdr.PixelFormat.ABitMask = 0xff000000
 		hdr.PitchOrLinearSize = width * 4
+
 	default:
 		return nil, ErrInvalidFormat
 	}

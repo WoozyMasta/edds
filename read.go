@@ -7,6 +7,7 @@ package edds
 import (
 	"bufio"
 	"bytes"
+	"errors"
 	"fmt"
 	"image"
 	"image/color"
@@ -62,12 +63,14 @@ func (r *limitedReader) Read(p []byte) (int, error) {
 	if r.remaining <= 0 {
 		return 0, ErrReadLimitExceeded
 	}
+
 	if int64(len(p)) > r.remaining {
 		p = p[:r.remaining]
 	}
 
 	n, err := r.r.Read(p)
 	r.remaining -= int64(n)
+
 	return n, err
 }
 
@@ -85,14 +88,23 @@ func normalizeReadLimits(opts *ReadOptions) (readLimits, error) {
 	}
 
 	if opts.MaxMipMaps > defaultMaxReadMipMaps {
-		return readLimits{}, fmt.Errorf("%w: MaxMipMaps must not exceed %d", ErrInvalidReadOptions, defaultMaxReadMipMaps)
+		return readLimits{}, fmt.Errorf(
+			"%w: MaxMipMaps must not exceed %d",
+			ErrInvalidReadOptions, defaultMaxReadMipMaps,
+		)
 	}
+
 	if opts.MaxMipMaps > 0 {
 		limits.maxMipMaps = opts.MaxMipMaps
 	}
-	if opts.MaxBlockBytes < 0 || opts.MaxDecodedBytes < 0 || opts.MaxImageBytes < 0 || opts.MaxInputBytes < 0 {
+
+	if opts.MaxBlockBytes < 0 ||
+		opts.MaxDecodedBytes < 0 ||
+		opts.MaxImageBytes < 0 ||
+		opts.MaxInputBytes < 0 {
 		return readLimits{}, fmt.Errorf("%w: limits must not be negative", ErrInvalidReadOptions)
 	}
+
 	if opts.MaxBlockBytes > maxInt32 {
 		return readLimits{}, fmt.Errorf("%w: MaxBlockBytes exceeds EDDS block capacity", ErrInvalidReadOptions)
 	}
@@ -100,16 +112,20 @@ func normalizeReadLimits(opts *ReadOptions) (readLimits, error) {
 	if opts.MaxBlockBytes > 0 {
 		limits.maxBlockBytes = opts.MaxBlockBytes
 	}
+
 	if opts.MaxDecodedBytes > 0 {
 		limits.maxDecodedBytes = opts.MaxDecodedBytes
 	}
+
 	if opts.MaxImageBytes > 0 {
 		limits.maxImageBytes = opts.MaxImageBytes
 	}
+
 	if opts.MaxInputBytes > 0 {
 		if opts.MaxInputBytes >= int64(maxInt) {
 			return readLimits{}, fmt.Errorf("%w: MaxInputBytes exceeds platform capacity", ErrInvalidReadOptions)
 		}
+
 		limits.maxInputBytes = opts.MaxInputBytes
 	}
 
@@ -120,14 +136,16 @@ func normalizeReadLimits(opts *ReadOptions) (readLimits, error) {
 func ReadConfig(path string) (image.Config, error) {
 	f, err := os.Open(path)
 	if err != nil {
-		return image.Config{}, fmt.Errorf("%w: %q: %v", ErrOpenFile, path, err)
+		return image.Config{}, fmt.Errorf("%w: %q: %w", ErrOpenFile, path, err)
 	}
+
 	defer func() { _ = f.Close() }()
 
 	header, dx10, err := readEDDSHeaders(f)
 	if err != nil {
 		return image.Config{}, err
 	}
+
 	if err := validateTextureType(header, dx10); err != nil {
 		return image.Config{}, err
 	}
@@ -164,9 +182,11 @@ func ReadWithOptions(path string, opts *ReadOptions) (image.Image, error) {
 
 	f, err := os.Open(path)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %q: %v", ErrOpenFile, path, err)
+		return nil, fmt.Errorf("%w: %q: %w", ErrOpenFile, path, err)
 	}
+
 	defer func() { _ = f.Close() }()
+
 	if err := validateInputFileSize(f, limits); err != nil {
 		return nil, err
 	}
@@ -175,6 +195,7 @@ func ReadWithOptions(path string, opts *ReadOptions) (image.Image, error) {
 	if err != nil {
 		return nil, err
 	}
+
 	if err := validateTextureType(header, dx10); err != nil {
 		return nil, err
 	}
@@ -191,8 +212,11 @@ func ReadWithOptions(path string, opts *ReadOptions) (image.Image, error) {
 		return nil, fmt.Errorf("%w: %w", ErrReadBlockTable, err)
 	}
 
-	var mipData []byte
-	var mipWidth, mipHeight int
+	var (
+		mipData             []byte
+		mipWidth, mipHeight int
+	)
+
 	if hasBlockTable {
 		mipData, mipWidth, mipHeight, err = readLargestMipFromBlocks(f, header, format, mipMapCount, limits)
 	} else {
@@ -201,6 +225,7 @@ func ReadWithOptions(path string, opts *ReadOptions) (image.Image, error) {
 			return nil, err
 		}
 	}
+
 	if err != nil {
 		return nil, err
 	}
@@ -209,9 +234,10 @@ func ReadWithOptions(path string, opts *ReadOptions) (image.Image, error) {
 	if opts != nil {
 		decOpts = opts.DecodeOptions
 	}
+
 	rgbaData, err := bcn.DecodeImageWithOptions(mipData, mipWidth, mipHeight, format, decOpts)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrDecodeImage, err)
+		return nil, fmt.Errorf("%w: %w", ErrDecodeImage, err)
 	}
 
 	return rgbaData, nil
@@ -251,6 +277,7 @@ func (d *Decoder) DecodeWithOptions(r io.Reader, opts *ReadOptions) (image.Image
 	}
 
 	stream := bufio.NewReader(&limitedReader{r: r, remaining: limits.maxInputBytes})
+
 	return d.decodeStream(stream, opts, limits)
 }
 
@@ -260,6 +287,7 @@ func (d *Decoder) decodeReadSeeker(r io.ReadSeeker, opts *ReadOptions, limits re
 	if err != nil {
 		return nil, err
 	}
+
 	if err := validateTextureType(header, dx10); err != nil {
 		return nil, err
 	}
@@ -276,8 +304,11 @@ func (d *Decoder) decodeReadSeeker(r io.ReadSeeker, opts *ReadOptions, limits re
 		return nil, fmt.Errorf("%w: %w", ErrReadBlockTable, err)
 	}
 
-	var mipData []byte
-	var mipWidth, mipHeight int
+	var (
+		mipData             []byte
+		mipWidth, mipHeight int
+	)
+
 	if hasBlockTable {
 		mipData, mipWidth, mipHeight, err = d.readLargestMipFromBlocks(r, header, format, mipMapCount, limits)
 	} else {
@@ -286,6 +317,7 @@ func (d *Decoder) decodeReadSeeker(r io.ReadSeeker, opts *ReadOptions, limits re
 			return nil, err
 		}
 	}
+
 	if err != nil {
 		return nil, err
 	}
@@ -299,11 +331,13 @@ func (d *Decoder) decodeStream(r *bufio.Reader, opts *ReadOptions, limits readLi
 	if err != nil {
 		return nil, err
 	}
+
 	if err := validateTextureType(header, dx10); err != nil {
 		return nil, err
 	}
 
 	format := detectFormat(header, dx10)
+
 	mipMapCount, err := readMipMapCount(header, limits)
 	if err != nil {
 		return nil, err
@@ -313,11 +347,13 @@ func (d *Decoder) decodeStream(r *bufio.Reader, opts *ReadOptions, limits readLi
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrReadBlockTable, err)
 	}
+
 	if !hasBlockTable {
 		mipData, mipWidth, mipHeight, err := d.readLegacySingleBlockFromReader(r, header, format, limits)
 		if err != nil {
 			return nil, err
 		}
+
 		return d.decodePayload(mipData, mipWidth, mipHeight, format, opts)
 	}
 
@@ -340,10 +376,14 @@ func (d *Decoder) decodePayload(
 	if opts != nil {
 		decOpts = opts.DecodeOptions
 	}
-	rgbaData, err := bcn.DecodeImageInto(d.img, mipData, mipWidth, mipHeight, format, decOpts)
+
+	rgbaData, err := bcn.DecodeImageInto(
+		d.img, mipData, mipWidth, mipHeight, format, decOpts,
+	)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrDecodeImage, err)
+		return nil, fmt.Errorf("%w: %w", ErrDecodeImage, err)
 	}
+
 	d.img = rgbaData
 
 	return rgbaData, nil
@@ -363,8 +403,9 @@ func readLargestMipFromBlocks(
 
 	table, err := readBlockTable(r, mipMapCount)
 	if err != nil {
-		return nil, 0, 0, fmt.Errorf("%w: %v", ErrReadBlockTable, err)
+		return nil, 0, 0, fmt.Errorf("%w: %w", ErrReadBlockTable, err)
 	}
+
 	if err := validateBlockTable(table, limits); err != nil {
 		return nil, 0, 0, err
 	}
@@ -375,8 +416,9 @@ func readLargestMipFromBlocks(
 		mipLevel := mipMapCount - i - 1
 		if mipLevel != 0 {
 			if _, err := r.Seek(int64(table[i].Size), io.SeekCurrent); err != nil {
-				return nil, 0, 0, fmt.Errorf("%w: mipmap %d: %v", ErrSkipBlockBody, i, err)
+				return nil, 0, 0, fmt.Errorf("%w: mipmap %d: %w", ErrSkipBlockBody, i, err)
 			}
+
 			continue
 		}
 
@@ -390,13 +432,14 @@ func readLargestMipFromBlocks(
 
 		block, err := readBlockBody(r, table[i])
 		if err != nil {
-			return nil, 0, 0, fmt.Errorf("%w: mipmap %d: %v", ErrReadBlockBody, i, err)
+			return nil, 0, 0, fmt.Errorf("%w: mipmap %d: %w", ErrReadBlockBody, i, err)
 		}
 
 		decompressed, err := decompressBlock(block, expectedSize)
 		if err != nil {
-			return nil, 0, 0, fmt.Errorf("%w: mipmap %d: %v", ErrDecompressBlock, i, err)
+			return nil, 0, 0, fmt.Errorf("%w: mipmap %d: %w", ErrDecompressBlock, i, err)
 		}
+
 		if len(decompressed) != expectedSize {
 			return nil, 0, 0, fmt.Errorf(
 				"%w: expected %d, got %d",
@@ -425,8 +468,9 @@ func (d *Decoder) readLargestMipFromBlocksInto(
 
 	table, err := readBlockTableInto(d.blockTable, r, mipMapCount)
 	if err != nil {
-		return nil, 0, 0, fmt.Errorf("%w: %v", ErrReadBlockTable, err)
+		return nil, 0, 0, fmt.Errorf("%w: %w", ErrReadBlockTable, err)
 	}
+
 	d.blockTable = table
 	if err := validateBlockTable(table, limits); err != nil {
 		return nil, 0, 0, err
@@ -438,8 +482,9 @@ func (d *Decoder) readLargestMipFromBlocksInto(
 		mipLevel := mipMapCount - i - 1
 		if mipLevel != 0 {
 			if _, err := r.Seek(int64(table[i].Size), io.SeekCurrent); err != nil {
-				return nil, 0, 0, fmt.Errorf("%w: mipmap %d: %v", ErrSkipBlockBody, i, err)
+				return nil, 0, 0, fmt.Errorf("%w: mipmap %d: %w", ErrSkipBlockBody, i, err)
 			}
+
 			continue
 		}
 
@@ -453,13 +498,14 @@ func (d *Decoder) readLargestMipFromBlocksInto(
 
 		block, data, err := readBlockBodyInto(d.blockData, r, table[i])
 		if err != nil {
-			return nil, 0, 0, fmt.Errorf("%w: mipmap %d: %v", ErrReadBlockBody, i, err)
+			return nil, 0, 0, fmt.Errorf("%w: mipmap %d: %w", ErrReadBlockBody, i, err)
 		}
+
 		d.blockData = data
 
 		decompressed, err := d.decompressor.decompressBlock(d.raw, block, expectedSize)
 		if err != nil {
-			return nil, 0, 0, fmt.Errorf("%w: mipmap %d: %v", ErrDecompressBlock, i, err)
+			return nil, 0, 0, fmt.Errorf("%w: mipmap %d: %w", ErrDecompressBlock, i, err)
 		}
 
 		d.raw = decompressed
@@ -498,8 +544,9 @@ func (d *Decoder) readLargestMipFromReader(
 ) ([]byte, int, int, error) {
 	table, err := readBlockTable(r, mipMapCount)
 	if err != nil {
-		return nil, 0, 0, fmt.Errorf("%w: %v", ErrReadBlockTable, err)
+		return nil, 0, 0, fmt.Errorf("%w: %w", ErrReadBlockTable, err)
 	}
+
 	if err := validateBlockTable(table, limits); err != nil {
 		return nil, 0, 0, err
 	}
@@ -510,11 +557,13 @@ func (d *Decoder) readLargestMipFromReader(
 			if err := discardBlockBody(r, table[i].Size); err != nil {
 				return nil, 0, 0, fmt.Errorf("%w: mipmap %d: %w", ErrSkipBlockBody, i, err)
 			}
+
 			continue
 		}
 
 		mipW := mipDimension(int(header.Width), int(mipLevel))
 		mipH := mipDimension(int(header.Height), int(mipLevel))
+
 		expectedSize, err := expectedReadDataLength(format, mipW, mipH, limits)
 		if err != nil {
 			return nil, 0, 0, err
@@ -522,15 +571,18 @@ func (d *Decoder) readLargestMipFromReader(
 
 		block, data, err := readBlockBodyInto(d.blockData, r, table[i])
 		if err != nil {
-			return nil, 0, 0, fmt.Errorf("%w: mipmap %d: %v", ErrReadBlockBody, i, err)
+			return nil, 0, 0, fmt.Errorf("%w: mipmap %d: %w", ErrReadBlockBody, i, err)
 		}
+
 		d.blockData = data
 
 		decompressed, err := d.decompressor.decompressBlock(d.raw, block, expectedSize)
 		if err != nil {
-			return nil, 0, 0, fmt.Errorf("%w: mipmap %d: %v", ErrDecompressBlock, i, err)
+			return nil, 0, 0, fmt.Errorf("%w: mipmap %d: %w", ErrDecompressBlock, i, err)
 		}
+
 		d.raw = decompressed
+
 		return decompressed, mipW, mipH, nil
 	}
 
@@ -555,11 +607,14 @@ func hasBlockTableMagicAtCurrent(r io.ReadSeeker) (bool, error) {
 	}
 
 	var magic [4]byte
+
 	_, readErr := io.ReadFull(r, magic[:])
 	_, seekErr := r.Seek(position, io.SeekStart)
+
 	if readErr != nil {
 		return false, readErr
 	}
+
 	if seekErr != nil {
 		return false, seekErr
 	}
@@ -575,6 +630,7 @@ func isBlockTableMagic(magic []byte) bool {
 // discardBlockBody consumes one block body from a sequential EDDS stream.
 func discardBlockBody(r io.Reader, size int32) error {
 	_, err := io.CopyN(io.Discard, r, int64(size))
+
 	return err
 }
 
@@ -597,8 +653,9 @@ func readLegacySingleBlock(
 	if dx10 != nil {
 		headerSize += 20
 	}
+
 	if _, err := r.Seek(headerSize, io.SeekStart); err != nil {
-		return nil, 0, 0, fmt.Errorf("%w: %v", ErrSeekDataStart, err)
+		return nil, 0, 0, fmt.Errorf("%w: %w", ErrSeekDataStart, err)
 	}
 
 	remainingData, err := readAllWithLimit(r, int64(limits.maxBlockBytes))
@@ -612,6 +669,7 @@ func readLegacySingleBlock(
 	}
 
 	block := &Block{Magic: BlockMagicLZ4, Size: size, Data: remainingData}
+
 	decompressed, err := decompressBlock(block, expectedSize)
 	if err == nil {
 		return decompressed, int(header.Width), int(header.Height), nil
@@ -622,7 +680,7 @@ func readLegacySingleBlock(
 		return remainingData, int(header.Width), int(header.Height), nil
 	}
 
-	return nil, 0, 0, fmt.Errorf("%w: %v", ErrParseSingleBlock, err)
+	return nil, 0, 0, fmt.Errorf("%w: %w", ErrParseSingleBlock, err)
 }
 
 // readLegacySingleBlock reads old EDDS payloads
@@ -643,8 +701,9 @@ func (d *Decoder) readLegacySingleBlock(
 	if dx10 != nil {
 		headerSize += 20
 	}
+
 	if _, err := r.Seek(headerSize, io.SeekStart); err != nil {
-		return nil, 0, 0, fmt.Errorf("%w: %v", ErrSeekDataStart, err)
+		return nil, 0, 0, fmt.Errorf("%w: %w", ErrSeekDataStart, err)
 	}
 
 	return d.readLegacySingleBlockFromReader(r, header, format, limits)
@@ -673,9 +732,11 @@ func (d *Decoder) readLegacySingleBlockFromReader(
 	}
 
 	block := &Block{Magic: BlockMagicLZ4, Size: size, Data: remainingData}
+
 	decompressed, err := d.decompressor.decompressBlock(d.raw, block, expectedSize)
 	if err == nil {
 		d.raw = decompressed
+
 		return decompressed, int(header.Width), int(header.Height), nil
 	}
 
@@ -684,19 +745,19 @@ func (d *Decoder) readLegacySingleBlockFromReader(
 		return remainingData, int(header.Width), int(header.Height), nil
 	}
 
-	return nil, 0, 0, fmt.Errorf("%w: %v", ErrParseSingleBlock, err)
+	return nil, 0, 0, fmt.Errorf("%w: %w", ErrParseSingleBlock, err)
 }
 
 // readEDDSHeaders reads the EDDS headers from the reader.
 func readEDDSHeaders(r io.Reader) (*bcn.DDSHeader, *bcn.DDSHeaderDX10, error) {
 	header, err := bcn.ReadDDSHeader(r)
 	if err != nil {
-		return nil, nil, fmt.Errorf("%w: %v", ErrDDSHeaderRead, err)
+		return nil, nil, fmt.Errorf("%w: %w", ErrDDSHeaderRead, err)
 	}
 
 	dx10, err := bcn.ReadDDSHeaderDX10(r, header)
 	if err != nil {
-		return nil, nil, fmt.Errorf("%w: %v", ErrDDSDX10Read, err)
+		return nil, nil, fmt.Errorf("%w: %w", ErrDDSDX10Read, err)
 	}
 
 	return header, dx10, nil
@@ -705,19 +766,35 @@ func readEDDSHeaders(r io.Reader) (*bcn.DDSHeader, *bcn.DDSHeaderDX10, error) {
 // validateTextureType ensures the DDS resource maps to one NRGBA image.
 func validateTextureType(header *bcn.DDSHeader, dx10 *bcn.DDSHeaderDX10) error {
 	if (header.Caps2 & bcn.DDSCaps2Cubemap) != 0 {
-		return fmt.Errorf("%w: cubemaps are not supported", ErrUnsupportedTextureType)
+		return fmt.Errorf(
+			"%w: cubemaps are not supported",
+			ErrUnsupportedTextureType,
+		)
 	}
+
 	if dx10 == nil {
 		return nil
 	}
+
 	if dx10.ResourceDimension != dx10ResourceDimensionTexture2D {
-		return fmt.Errorf("%w: DX10 resource dimension %d", ErrUnsupportedTextureType, dx10.ResourceDimension)
+		return fmt.Errorf(
+			"%w: DX10 resource dimension %d",
+			ErrUnsupportedTextureType, dx10.ResourceDimension,
+		)
 	}
+
 	if dx10.ArraySize != 1 {
-		return fmt.Errorf("%w: DX10 array size %d", ErrUnsupportedTextureType, dx10.ArraySize)
+		return fmt.Errorf(
+			"%w: DX10 array size %d",
+			ErrUnsupportedTextureType, dx10.ArraySize,
+		)
 	}
+
 	if (dx10.MiscFlag & dx10MiscTextureCube) != 0 {
-		return fmt.Errorf("%w: DX10 cubemaps are not supported", ErrUnsupportedTextureType)
+		return fmt.Errorf(
+			"%w: DX10 cubemaps are not supported",
+			ErrUnsupportedTextureType,
+		)
 	}
 
 	return nil
@@ -729,8 +806,12 @@ func readMipMapCount(header *bcn.DDSHeader, limits readLimits) (uint32, error) {
 	if (header.Caps&bcn.DDSCapsMipmap) != 0 && header.MipMapCount > 0 {
 		mipMapCount = header.MipMapCount
 	}
+
 	if mipMapCount > limits.maxMipMaps {
-		return 0, fmt.Errorf("%w: mipmaps %d exceeds %d", ErrReadLimitExceeded, mipMapCount, limits.maxMipMaps)
+		return 0, fmt.Errorf(
+			"%w: mipmaps %d exceeds %d",
+			ErrReadLimitExceeded, mipMapCount, limits.maxMipMaps,
+		)
 	}
 
 	return mipMapCount, nil
@@ -740,7 +821,10 @@ func readMipMapCount(header *bcn.DDSHeader, limits readLimits) (uint32, error) {
 func validateBlockTable(table []blockHeader, limits readLimits) error {
 	for i, block := range table {
 		if int64(block.Size) > int64(limits.maxBlockBytes) {
-			return fmt.Errorf("%w: block %d size %d exceeds %d", ErrReadLimitExceeded, i, block.Size, limits.maxBlockBytes)
+			return fmt.Errorf(
+				"%w: block %d size %d exceeds %d",
+				ErrReadLimitExceeded, i, block.Size, limits.maxBlockBytes,
+			)
 		}
 	}
 
@@ -753,17 +837,23 @@ func expectedReadDataLength(format bcn.Format, width, height int, limits readLim
 	if err != nil {
 		return 0, err
 	}
+
 	if imageSize > limits.maxImageBytes {
-		return 0, fmt.Errorf("%w: decoded image %d bytes exceeds %d", ErrReadLimitExceeded, imageSize, limits.maxImageBytes)
+		return 0, fmt.Errorf(
+			"%w: decoded image %d bytes exceeds %d",
+			ErrReadLimitExceeded, imageSize, limits.maxImageBytes,
+		)
 	}
 
 	size, err := expectedDataLengthChecked(format, width, height)
 	if err != nil {
-		if err == ErrInvalidFormat {
+		if errors.Is(err, ErrInvalidFormat) {
 			return 0, fmt.Errorf("%w: %s", ErrUnknownFormat, format)
 		}
+
 		return 0, err
 	}
+
 	if size > limits.maxDecodedBytes {
 		return 0, fmt.Errorf("%w: decoded mip %d bytes exceeds %d", ErrReadLimitExceeded, size, limits.maxDecodedBytes)
 	}
@@ -775,8 +865,9 @@ func expectedReadDataLength(format bcn.Format, width, height int, limits readLim
 func validateInputFileSize(f *os.File, limits readLimits) error {
 	info, err := f.Stat()
 	if err != nil {
-		return fmt.Errorf("%w: %v", ErrReadRemainingData, err)
+		return fmt.Errorf("%w: %w", ErrReadRemainingData, err)
 	}
+
 	if info.Size() > limits.maxInputBytes {
 		return fmt.Errorf("%w: input %d bytes exceeds %d", ErrReadLimitExceeded, info.Size(), limits.maxInputBytes)
 	}
@@ -790,6 +881,7 @@ func readAllWithLimit(r io.Reader, maxBytes int64) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+
 	if int64(len(data)) > maxBytes {
 		return nil, fmt.Errorf("%w: input exceeds %d bytes", ErrReadLimitExceeded, maxBytes)
 	}

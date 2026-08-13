@@ -55,12 +55,16 @@ func (m CompressionMode) String() string {
 	switch m {
 	case CompressionDefault:
 		return "Default"
+
 	case CompressionNone:
 		return "None"
+
 	case CompressionLZ4:
 		return "LZ4"
+
 	case CompressionLZ4HC:
 		return "LZ4HC"
+
 	default:
 		return "Unknown"
 	}
@@ -71,6 +75,7 @@ func (m CompressionMode) isValid() bool {
 	switch m {
 	case CompressionNone, CompressionLZ4, CompressionLZ4HC:
 		return true
+
 	default:
 		return false
 	}
@@ -91,6 +96,7 @@ func normalizeCompressionOptions(opts CompressionOptions, compress bool) (normal
 	if mode == CompressionDefault {
 		mode = compressionModeFromBool(compress)
 	}
+
 	if !mode.isValid() {
 		return normalizedCompressionOptions{}, ErrInvalidCompressionOptions
 	}
@@ -99,6 +105,7 @@ func normalizeCompressionOptions(opts CompressionOptions, compress bool) (normal
 	if minRatio == 0 {
 		minRatio = 1.0 / 0.85
 	}
+
 	if minRatio <= 0 {
 		return normalizedCompressionOptions{}, fmt.Errorf("%w: MinRatio must be positive", ErrInvalidCompressionOptions)
 	}
@@ -107,14 +114,19 @@ func normalizeCompressionOptions(opts CompressionOptions, compress bool) (normal
 	if chunkSize == 0 {
 		chunkSize = ChunkSize
 	}
+
 	if chunkSize <= 0 || chunkSize > ChunkSize {
-		return normalizedCompressionOptions{}, fmt.Errorf("%w: ChunkSize must be in 1..%d", ErrInvalidCompressionOptions, ChunkSize)
+		return normalizedCompressionOptions{}, fmt.Errorf(
+			"%w: ChunkSize must be in 1..%d",
+			ErrInvalidCompressionOptions, ChunkSize,
+		)
 	}
 
 	level, err := compressionHCLevel(opts.HCLevel)
 	if err != nil {
 		return normalizedCompressionOptions{}, err
 	}
+
 	if mode != CompressionLZ4HC && opts.HCLevel != 0 {
 		return normalizedCompressionOptions{}, fmt.Errorf("%w: HCLevel requires LZ4HC", ErrInvalidCompressionOptions)
 	}
@@ -132,24 +144,34 @@ func compressionHCLevel(level int) (lz4.CompressionLevel, error) {
 	switch level {
 	case 0:
 		return 0, nil
+
 	case 1:
 		return lz4.Level1, nil
+
 	case 2:
 		return lz4.Level2, nil
+
 	case 3:
 		return lz4.Level3, nil
+
 	case 4:
 		return lz4.Level4, nil
+
 	case 5:
 		return lz4.Level5, nil
+
 	case 6:
 		return lz4.Level6, nil
+
 	case 7:
 		return lz4.Level7, nil
+
 	case 8:
 		return lz4.Level8, nil
+
 	case 9:
 		return lz4.Level9, nil
+
 	default:
 		return 0, fmt.Errorf("%w: HCLevel must be 0..9", ErrInvalidCompressionOptions)
 	}
@@ -160,6 +182,7 @@ func copyBlock(data []byte) (*Block, error) {
 	if len(data) > maxInt32 {
 		return nil, fmt.Errorf("%w: %d bytes", ErrInputTooLarge, len(data))
 	}
+
 	uncompressedSize, err := i32FromInt(len(data))
 	if err != nil {
 		return nil, err
@@ -177,6 +200,7 @@ func compressBlockWithOptions(data []byte, opts normalizedCompressionOptions) (*
 	if opts.mode == CompressionNone {
 		return copyBlock(data)
 	}
+
 	if len(data) > maxInt32 {
 		return nil, fmt.Errorf("%w: %d bytes", ErrInputTooLarge, len(data))
 	}
@@ -185,6 +209,7 @@ func compressBlockWithOptions(data []byte, opts normalizedCompressionOptions) (*
 	if err != nil {
 		return nil, err
 	}
+
 	if len(data) < 1024 {
 		return copyBlock(data)
 	}
@@ -192,8 +217,12 @@ func compressBlockWithOptions(data []byte, opts normalizedCompressionOptions) (*
 	compressedData := make([]byte, 0, compressedStreamCapacity(len(data), opts.chunkSize, opts.minRatio))
 	maxCompressedSize := lz4.CompressBlockBound(opts.chunkSize)
 	compressBuf := make([]byte, maxCompressedSize)
-	var fastCompressor lz4.Compressor
-	var hcCompressor *lz4.CompressorHC
+
+	var (
+		fastCompressor lz4.Compressor
+		hcCompressor   *lz4.CompressorHC
+	)
+
 	if opts.mode == CompressionLZ4HC && opts.hcLevel != 0 {
 		hcCompressor = &lz4.CompressorHC{Level: opts.hcLevel}
 	}
@@ -203,11 +232,15 @@ func compressBlockWithOptions(data []byte, opts normalizedCompressionOptions) (*
 		srcChunk := data[i:end]
 		isLast := end == len(data)
 
-		var cn int
-		var err error
+		var (
+			cn  int
+			err error
+		)
+
 		switch opts.mode {
 		case CompressionLZ4:
 			cn, err = fastCompressor.CompressBlock(srcChunk, compressBuf)
+
 		case CompressionLZ4HC:
 			if hcCompressor != nil {
 				cn, err = hcCompressor.CompressBlock(srcChunk, compressBuf)
@@ -215,13 +248,15 @@ func compressBlockWithOptions(data []byte, opts normalizedCompressionOptions) (*
 				cn, err = lz4.CompressBlockHC(srcChunk, compressBuf, 0, nil, nil)
 			}
 		}
+
 		if err != nil {
-			return nil, fmt.Errorf("%w: %v", ErrLZ4Compress, err)
+			return nil, fmt.Errorf("%w: %w", ErrLZ4Compress, err)
 		}
 
 		if cn == 0 || float64(len(srcChunk))/float64(cn) < opts.minRatio {
 			return copyBlock(data)
 		}
+
 		if cn > 0x7FFFFF {
 			return nil, fmt.Errorf("%w: %d", ErrChunkTooLarge, cn)
 		}
@@ -233,6 +268,7 @@ func compressBlockWithOptions(data []byte, opts normalizedCompressionOptions) (*
 		} else {
 			compressedData = append(compressedData, 0x00)
 		}
+
 		compressedData = append(compressedData, compressBuf[:cn]...)
 	}
 
@@ -265,15 +301,17 @@ type blockCompressor struct {
 
 // compressBlock compresses raw data into dst when possible
 // and returns the retained output buffer.
-func (c *blockCompressor) compressBlock(dst []byte, data []byte, opts normalizedCompressionOptions) (*Block, []byte, error) {
+func (c *blockCompressor) compressBlock(dst, data []byte, opts normalizedCompressionOptions) (*Block, []byte, error) {
 	if !opts.mode.isValid() {
 		return nil, dst, ErrInvalidCompressionOptions
 	}
 
 	if opts.mode == CompressionNone {
 		block, err := copyBlock(data)
+
 		return block, dst, err
 	}
+
 	if len(data) > maxInt32 {
 		return nil, dst, fmt.Errorf("%w: %d bytes", ErrInputTooLarge, len(data))
 	}
@@ -282,8 +320,10 @@ func (c *blockCompressor) compressBlock(dst []byte, data []byte, opts normalized
 	if err != nil {
 		return nil, dst, err
 	}
+
 	if len(data) < 1024 {
 		block, err := copyBlock(data)
+
 		return block, dst, err
 	}
 
@@ -294,13 +334,19 @@ func (c *blockCompressor) compressBlock(dst []byte, data []byte, opts normalized
 	} else {
 		dst = dst[:0]
 	}
+
 	maxCompressedSize := lz4.CompressBlockBound(opts.chunkSize)
 	if cap(c.compressBuf) < maxCompressedSize {
 		c.compressBuf = make([]byte, maxCompressedSize)
 	}
+
 	compressBuf := c.compressBuf[:maxCompressedSize]
-	var fastCompressor lz4.Compressor
-	var hcCompressor *lz4.CompressorHC
+
+	var (
+		fastCompressor lz4.Compressor
+		hcCompressor   *lz4.CompressorHC
+	)
+
 	if opts.mode == CompressionLZ4HC && opts.hcLevel != 0 {
 		hcCompressor = &lz4.CompressorHC{Level: opts.hcLevel}
 	}
@@ -310,11 +356,15 @@ func (c *blockCompressor) compressBlock(dst []byte, data []byte, opts normalized
 		srcChunk := data[i:end]
 		isLast := end == len(data)
 
-		var cn int
-		var err error
+		var (
+			cn  int
+			err error
+		)
+
 		switch opts.mode {
 		case CompressionLZ4:
 			cn, err = fastCompressor.CompressBlock(srcChunk, compressBuf)
+
 		case CompressionLZ4HC:
 			if hcCompressor != nil {
 				cn, err = hcCompressor.CompressBlock(srcChunk, compressBuf)
@@ -322,14 +372,17 @@ func (c *blockCompressor) compressBlock(dst []byte, data []byte, opts normalized
 				cn, err = lz4.CompressBlockHC(srcChunk, compressBuf, 0, nil, nil)
 			}
 		}
+
 		if err != nil {
-			return nil, dst, fmt.Errorf("%w: %v", ErrLZ4Compress, err)
+			return nil, dst, fmt.Errorf("%w: %w", ErrLZ4Compress, err)
 		}
 
 		if cn == 0 || float64(len(srcChunk))/float64(cn) < opts.minRatio {
 			block, err := copyBlock(data)
+
 			return block, dst, err
 		}
+
 		if cn > 0x7FFFFF {
 			return nil, dst, fmt.Errorf("%w: %d", ErrChunkTooLarge, cn)
 		}
@@ -341,6 +394,7 @@ func (c *blockCompressor) compressBlock(dst []byte, data []byte, opts normalized
 		} else {
 			dst = append(dst, 0x00)
 		}
+
 		dst = append(dst, compressBuf[:cn]...)
 	}
 
@@ -351,6 +405,7 @@ func (c *blockCompressor) compressBlock(dst []byte, data []byte, opts normalized
 
 	if float64(len(data))/float64(totalOverhead) < opts.minRatio {
 		block, err := copyBlock(data)
+
 		return block, dst, err
 	}
 
@@ -374,7 +429,9 @@ func compressedStreamCapacity(dataLen, chunkSize int, minRatio float64) int {
 	}
 
 	targetRatio := max(minRatio, 2.0)
+
 	var capacity int
+
 	for i := 0; i < dataLen; i += chunkSize {
 		chunkLen := min(chunkSize, dataLen-i)
 		capacity += int(float64(chunkLen)/targetRatio) + 5
@@ -395,6 +452,7 @@ type blockDecompressor struct {
 // decompressBlock inflates an EDDS block into raw data.
 func decompressBlock(block *Block, expectedUncompressedSize int) ([]byte, error) {
 	var d blockDecompressor
+
 	return d.decompressBlock(nil, block, expectedUncompressedSize)
 }
 
@@ -403,10 +461,15 @@ func decompressBlock(block *Block, expectedUncompressedSize int) ([]byte, error)
 func (d *blockDecompressor) decompressBlock(dst []byte, block *Block, expectedUncompressedSize int) ([]byte, error) {
 	if block.Magic == BlockMagicCOPY {
 		if len(block.Data) != expectedUncompressedSize {
-			return nil, fmt.Errorf("%w: expected %d, got %d", ErrCopySizeMismatch, expectedUncompressedSize, len(block.Data))
+			return nil, fmt.Errorf(
+				"%w: expected %d, got %d",
+				ErrCopySizeMismatch, expectedUncompressedSize, len(block.Data),
+			)
 		}
+
 		out := ensureLen(dst, len(block.Data))
 		copy(out, block.Data)
+
 		return out, nil
 	}
 
@@ -418,6 +481,7 @@ func (d *blockDecompressor) decompressBlock(dst []byte, block *Block, expectedUn
 	if block.UncompressedSize > 0 {
 		targetSize = int(block.UncompressedSize)
 	}
+
 	if targetSize <= 0 {
 		return nil, fmt.Errorf("%w: %d", ErrInvalidTargetSize, targetSize)
 	}
@@ -435,9 +499,11 @@ func (d *blockDecompressor) decompressBlock(dst []byte, block *Block, expectedUn
 	}
 
 	const dictCap = 64 * 1024
+
 	if cap(d.dict) < dictCap {
 		d.dict = make([]byte, dictCap)
 	}
+
 	dict := d.dict[:dictCap]
 	dictSize := 0
 
@@ -454,9 +520,11 @@ func (d *blockDecompressor) decompressBlock(dst []byte, block *Block, expectedUn
 		cSize := int(data[offset]) | (int(data[offset+1]) << 8) | (int(data[offset+2]) << 16)
 		flags := data[offset+3]
 		offset += 4
+
 		if (flags &^ 0x80) != 0 {
 			return nil, fmt.Errorf("%w: 0x%02x", ErrUnknownLZ4Flags, flags)
 		}
+
 		remainingData = len(data) - offset
 		if cSize <= 0 || cSize > remainingData {
 			return nil, fmt.Errorf("%w: %d (remaining %d)", ErrInvalidChunkSize, cSize, remainingData)
@@ -469,12 +537,13 @@ func (d *blockDecompressor) decompressBlock(dst []byte, block *Block, expectedUn
 		if remaining <= 0 {
 			return nil, ErrDecodeOverrun
 		}
+
 		want := min(ChunkSize, remaining)
 		dst := target[outIdx : outIdx+want]
 
 		n, err := lz4.UncompressBlockWithDict(compressed, dst, dict[:dictSize])
 		if err != nil {
-			return nil, fmt.Errorf("%w: %v", ErrLZ4Decode, err)
+			return nil, fmt.Errorf("%w: %w", ErrLZ4Decode, err)
 		}
 
 		outIdx += n
@@ -483,16 +552,19 @@ func (d *blockDecompressor) decompressBlock(dst []byte, block *Block, expectedUn
 		// LZ4 block mode uses the previous 64 KiB of decoded bytes as dictionary.
 		if len(decoded) >= dictCap {
 			copy(dict, decoded[len(decoded)-dictCap:])
+
 			dictSize = dictCap
 		} else {
 			avail := dictCap - dictSize
 			if len(decoded) <= avail {
 				copy(dict[dictSize:], decoded)
+
 				dictSize += len(decoded)
 			} else {
 				shift := len(decoded) - avail
 				copy(dict, dict[shift:dictSize])
 				copy(dict[dictCap-len(decoded):], decoded)
+
 				dictSize = dictCap
 			}
 		}
@@ -505,6 +577,7 @@ func (d *blockDecompressor) decompressBlock(dst []byte, block *Block, expectedUn
 	if outIdx != targetSize {
 		return nil, fmt.Errorf("%w: expected %d, got %d", ErrDecodedSizeMismatch, targetSize, outIdx)
 	}
+
 	if offset != len(data) {
 		return nil, fmt.Errorf("%w: %d bytes left after decode", ErrBlockLengthMismatch, len(data)-offset)
 	}

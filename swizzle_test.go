@@ -44,6 +44,7 @@ func TestSwizzleProfiles(t *testing.T) {
 			if err != nil {
 				t.Fatalf("applySwizzleProfileInto: %v", err)
 			}
+
 			if pixel := got.NRGBAAt(0, 0); pixel != tc.want {
 				t.Fatalf("pixel = %#v, want %#v", pixel, tc.want)
 			}
@@ -57,13 +58,15 @@ func TestSwizzleProfiles(t *testing.T) {
 
 func TestEncodeWithSwizzleProfile(t *testing.T) {
 	src := image.NewNRGBA(image.Rect(0, 0, 4, 4))
-	for y := 0; y < 4; y++ {
-		for x := 0; x < 4; x++ {
+
+	for y := range 4 {
+		for x := range 4 {
 			src.SetNRGBA(x, y, color.NRGBA{R: uint8(x * 30), G: uint8(y * 30), B: 100, A: 200})
 		}
 	}
 
 	var data bytes.Buffer
+
 	if err := EncodeWithOptions(&data, src, &WriteOptions{
 		Format:         bcn.FormatBGRA8,
 		MaxMipMaps:     1,
@@ -77,10 +80,12 @@ func TestEncodeWithSwizzleProfile(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Decode: %v", err)
 	}
+
 	want, err := applySwizzleProfileInto(nil, src, SwizzleProfileTerrainNormalSpecularSYxX)
 	if err != nil {
 		t.Fatalf("applySwizzleProfileInto: %v", err)
 	}
+
 	gotNRGBA := got.(*image.NRGBA)
 	if !bytes.Equal(gotNRGBA.Pix, want.Pix) {
 		t.Fatal("encoded pixels do not match swizzle profile")
@@ -95,10 +100,12 @@ func TestEncodeWithSwizzleProfile(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("WriteWithOptions: %v", err)
 	}
+
 	fromFile, err := Read(path)
 	if err != nil {
 		t.Fatalf("Read: %v", err)
 	}
+
 	if !bytes.Equal(fromFile.(*image.NRGBA).Pix, want.Pix) {
 		t.Fatal("written pixels do not match swizzle profile")
 	}
@@ -127,18 +134,26 @@ func TestWorkbenchSwizzleCorpus(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			path := filepath.Join("testdata", "swizzle", "mip-grid-256-Swizzle-"+tc.name+".edds")
+
 			f, err := os.Open(path)
 			if err != nil {
 				t.Fatalf("Open: %v", err)
 			}
+
 			header, dx10, err := readEDDSHeaders(f)
 			_ = f.Close()
+
 			if err != nil {
 				t.Fatalf("readEDDSHeaders: %v", err)
 			}
+
 			if header.Width != 256 || header.Height != 256 || header.MipMapCount != 9 {
-				t.Fatalf("header = %dx%d, %d mips; want 256x256, 9 mips", header.Width, header.Height, header.MipMapCount)
+				t.Fatalf(
+					"header = %dx%d, %d mips; want 256x256, 9 mips",
+					header.Width, header.Height, header.MipMapCount,
+				)
 			}
+
 			if got := detectFormat(header, dx10); got != tc.format {
 				t.Fatalf("detectFormat() = %v, want %v", got, tc.format)
 			}
@@ -147,6 +162,7 @@ func TestWorkbenchSwizzleCorpus(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Read: %v", err)
 			}
+
 			got, ok := decoded.(*image.NRGBA)
 			if !ok {
 				t.Fatalf("Read type = %T, want *image.NRGBA", decoded)
@@ -156,13 +172,16 @@ func TestWorkbenchSwizzleCorpus(t *testing.T) {
 			if err != nil {
 				t.Fatalf("applySwizzleProfileInto: %v", err)
 			}
+
 			channels := 4
 			if tc.noise {
 				channels = 3
+
 				if alphaValueCount(got) <= 16 {
 					t.Fatal("ColorNoise alpha is not sufficiently varied")
 				}
 			}
+
 			for channel, meanError := range meanAbsoluteChannelError(expected, got, channels) {
 				if meanError > 2 {
 					t.Fatalf("channel %d mean absolute error = %.2f, want <= 2", channel, meanError)
@@ -174,45 +193,55 @@ func TestWorkbenchSwizzleCorpus(t *testing.T) {
 
 func loadPNGNRGBA(t *testing.T, path string) *image.NRGBA {
 	t.Helper()
+
 	f, err := os.Open(path)
 	if err != nil {
 		t.Fatalf("Open %q: %v", path, err)
 	}
+
 	defer func() { _ = f.Close() }()
 
 	decoded, err := png.Decode(f)
 	if err != nil {
 		t.Fatalf("Decode %q: %v", path, err)
 	}
+
 	result := image.NewNRGBA(decoded.Bounds())
 	draw.Draw(result, result.Bounds(), decoded, decoded.Bounds().Min, draw.Src)
+
 	return result
 }
 
 func meanAbsoluteChannelError(expected, got *image.NRGBA, channels int) []float64 {
 	errors := make([]float64, channels)
 	pixels := expected.Bounds().Dx() * expected.Bounds().Dy()
+
 	for y := expected.Bounds().Min.Y; y < expected.Bounds().Max.Y; y++ {
 		for x := expected.Bounds().Min.X; x < expected.Bounds().Max.X; x++ {
 			expectedOffset := expected.PixOffset(x, y)
 			gotOffset := got.PixOffset(x, y)
+
 			for channel := range channels {
 				delta := int(expected.Pix[expectedOffset+channel]) - int(got.Pix[gotOffset+channel])
 				if delta < 0 {
 					delta = -delta
 				}
+
 				errors[channel] += float64(delta)
 			}
 		}
 	}
+
 	for channel := range errors {
 		errors[channel] /= float64(pixels)
 	}
+
 	return errors
 }
 
 func alphaValueCount(img *image.NRGBA) int {
 	values := [256]bool{}
+
 	for y := img.Bounds().Min.Y; y < img.Bounds().Max.Y; y++ {
 		for x := img.Bounds().Min.X; x < img.Bounds().Max.X; x++ {
 			values[img.Pix[img.PixOffset(x, y)+3]] = true
@@ -220,10 +249,12 @@ func alphaValueCount(img *image.NRGBA) int {
 	}
 
 	count := 0
+
 	for _, found := range values {
 		if found {
 			count++
 		}
 	}
+
 	return count
 }

@@ -42,24 +42,34 @@ func (profile SwizzleProfile) String() string {
 	switch profile {
 	case SwizzleProfileNone:
 		return "None"
+
 	case SwizzleProfileAlphaToRGB:
 		return "AlphaToRGB"
+
 	case SwizzleProfileAmbientSpecularMapGA:
 		return "AmbientSpecularMapGA"
+
 	case SwizzleProfileNormalMapGA:
 		return "NormalMapGA"
+
 	case SwizzleProfileNormalMapNOHQ:
 		return "NormalMap_NOHQ"
+
 	case SwizzleProfileNormalSpecularMapXYZS:
 		return "NormalSpecularMapXYZS"
+
 	case SwizzleProfileSMDIToGS:
 		return "SMDIToGS"
+
 	case SwizzleProfileTerrainLayerTexture:
 		return "TerrainLayerTexture"
+
 	case SwizzleProfileTerrainNormalSpecularSYxX:
 		return "TerrainNormalSpecular_SYxX"
+
 	case SwizzleProfileTerrainSuperTexture:
 		return "TerrainSuperTexture"
+
 	default:
 		return fmt.Sprintf("SwizzleProfile(%d)", profile)
 	}
@@ -79,6 +89,7 @@ func validateSwizzleProfile(profile SwizzleProfile) error {
 		SwizzleProfileTerrainNormalSpecularSYxX,
 		SwizzleProfileTerrainSuperTexture:
 		return nil
+
 	default:
 		return fmt.Errorf("%w: %d", ErrInvalidSwizzleProfile, profile)
 	}
@@ -89,6 +100,7 @@ func applySwizzleProfileInto(dst, src *image.NRGBA, profile SwizzleProfile) (*im
 	if err := validateSwizzleProfile(profile); err != nil {
 		return nil, err
 	}
+
 	if dst == nil || dst.Bounds() != src.Bounds() {
 		dst = image.NewNRGBA(src.Bounds())
 	}
@@ -97,18 +109,24 @@ func applySwizzleProfileInto(dst, src *image.NRGBA, profile SwizzleProfile) (*im
 		for x := src.Bounds().Min.X; x < src.Bounds().Max.X; x++ {
 			srcOffset := src.PixOffset(x, y)
 			r, g, b, a := src.Pix[srcOffset], src.Pix[srcOffset+1], src.Pix[srcOffset+2], src.Pix[srcOffset+3]
+
 			switch profile {
 			case SwizzleProfileAlphaToRGB:
 				r, g, b, a = a, a, a, 255
+
 			case SwizzleProfileNormalMapGA:
 				r, b, a = 0, 0, r
+
 			case SwizzleProfileNormalMapNOHQ:
 				r, b, a = 0, 0, 255-r
+
 			case SwizzleProfileSMDIToGS:
 				r, b, a = b, 0, 255
+
 			case SwizzleProfileTerrainNormalSpecularSYxX:
 				r, b, a = a, 0, r
 			}
+
 			dstOffset := dst.PixOffset(x, y)
 			dst.Pix[dstOffset], dst.Pix[dstOffset+1], dst.Pix[dstOffset+2], dst.Pix[dstOffset+3] = r, g, b, a
 		}
@@ -122,6 +140,7 @@ func ensureImageSlots(slots []*image.NRGBA, n int) []*image.NRGBA {
 	if cap(slots) < n {
 		next := make([]*image.NRGBA, n)
 		copy(next, slots)
+
 		return next
 	}
 

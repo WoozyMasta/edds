@@ -28,12 +28,12 @@ type benchCompressionCase struct {
 // benchImage builds a deterministic image used by IO benchmarks.
 func benchImage(width, height int) *image.NRGBA {
 	img := image.NewNRGBA(image.Rect(0, 0, width, height))
-	for y := 0; y < height; y++ {
-		for x := 0; x < width; x++ {
+	for y := range height {
+		for x := range width {
 			img.Set(x, y, color.NRGBA{
-				R: uint8((x*7 + y*3) & 0xff),        //nolint:gosec // bounded by mask
-				G: uint8((x*13 + y*5) & 0xff),       //nolint:gosec // bounded by mask
-				B: uint8((x ^ y ^ (x >> 2)) & 0xff), //nolint:gosec // bounded by mask
+				R: uint8((x*7 + y*3) & 0xff),
+				G: uint8((x*13 + y*5) & 0xff),
+				B: uint8((x ^ y ^ (x >> 2)) & 0xff),
 				A: 255,
 			})
 		}
@@ -106,6 +106,7 @@ func benchPayloads(b *testing.B, mips []*image.NRGBA, format bcn.Format, encOpts
 		if err != nil {
 			b.Fatalf("encode mipmap %d: %v", i, err)
 		}
+
 		payloads[i] = data
 	}
 
@@ -115,6 +116,7 @@ func benchPayloads(b *testing.B, mips []*image.NRGBA, format bcn.Format, encOpts
 // benchPayloadBytes computes total encoded payload bytes for throughput reporting.
 func benchPayloadBytes(payloads [][]byte) int64 {
 	var total int64
+
 	for _, p := range payloads {
 		total += int64(len(p))
 	}
@@ -125,6 +127,7 @@ func benchPayloadBytes(payloads [][]byte) int64 {
 // benchImageBytes computes total source image bytes for throughput reporting.
 func benchImageBytes(mips []*image.NRGBA) int64 {
 	var total int64
+
 	for _, mip := range mips {
 		total += int64(len(mip.Pix))
 	}
@@ -142,11 +145,13 @@ func benchStoredPayloadBytes(b *testing.B, payloads [][]byte, compressionOpts Co
 	}
 
 	var total int64
+
 	for i, payload := range payloads {
 		block, err := compressBlockWithOptions(payload, compression)
 		if err != nil {
 			b.Fatalf("compress mipmap %d with %s: %v", i, compressionOpts.Mode, err)
 		}
+
 		total += int64(block.Size)
 	}
 
@@ -160,6 +165,7 @@ func benchReportCompressionRatio(b *testing.B, rawBytes, storedBytes int64) {
 	if storedBytes <= 0 {
 		b.Fatal("stored payload is empty")
 	}
+
 	b.ReportMetric(float64(rawBytes)/float64(storedBytes), "raw/stored")
 }
 
@@ -185,7 +191,6 @@ func BenchmarkStageGenerateMipmapsByLimit(b *testing.B) {
 		{name: "Max4", maxMipMaps: 4},
 		{name: "Max1", maxMipMaps: 1},
 	} {
-		tc := tc
 		b.Run(tc.name, func(b *testing.B) {
 			b.ReportAllocs()
 			b.SetBytes(int64(len(img.Pix)))
@@ -220,12 +225,12 @@ func BenchmarkStageCompressBlocksDXT5(b *testing.B) {
 	payloadBytes := benchPayloadBytes(payloads)
 
 	for _, tc := range benchCompressionCases() {
-		tc := tc
 		b.Run(tc.name, func(b *testing.B) {
 			compression, err := normalizeCompressionOptions(tc.opts, true)
 			if err != nil {
 				b.Fatalf("normalize compression %s: %v", tc.name, err)
 			}
+
 			storedBytes := benchStoredPayloadBytes(b, payloads, tc.opts)
 
 			b.ReportAllocs()
@@ -239,6 +244,7 @@ func BenchmarkStageCompressBlocksDXT5(b *testing.B) {
 					}
 				}
 			}
+
 			benchReportCompressionRatio(b, payloadBytes, storedBytes)
 		})
 	}
@@ -255,7 +261,6 @@ func BenchmarkContainerWriteFromBlocksDXT5(b *testing.B) {
 	height := img.Bounds().Dy()
 
 	for _, tc := range benchCompressionCases() {
-		tc := tc
 		b.Run(tc.name, func(b *testing.B) {
 			storedBytes := benchStoredPayloadBytes(b, payloads, tc.opts)
 
@@ -264,10 +269,18 @@ func BenchmarkContainerWriteFromBlocksDXT5(b *testing.B) {
 			b.ResetTimer()
 
 			for b.Loop() {
-				if err := WriteFromBlocksWithCompressionOptions(path, opts.Format, width, height, payloads, tc.opts); err != nil {
+				if err := WriteFromBlocksWithCompressionOptions(
+					path,
+					opts.Format,
+					width,
+					height,
+					payloads,
+					tc.opts,
+				); err != nil {
 					b.Fatalf("write from blocks with %s: %v", tc.name, err)
 				}
 			}
+
 			benchReportCompressionRatio(b, payloadBytes, storedBytes)
 		})
 	}
@@ -293,6 +306,7 @@ func BenchmarkMainFlowEncodeDXT5Reuse(b *testing.B) {
 	img := benchImage(benchImageWidth, benchImageHeight)
 	opts := benchWriteOptionsDXT5()
 	enc := NewEncoder()
+
 	var buf bytes.Buffer
 
 	b.ReportAllocs()
@@ -301,6 +315,7 @@ func BenchmarkMainFlowEncodeDXT5Reuse(b *testing.B) {
 
 	for b.Loop() {
 		buf.Reset()
+
 		if err := enc.EncodeWithOptions(&buf, img, &opts); err != nil {
 			b.Fatalf("encode: %v", err)
 		}
@@ -342,10 +357,13 @@ func BenchmarkMainFlowReadDXT5(b *testing.B) {
 func BenchmarkMainFlowDecodeDXT5Reuse(b *testing.B) {
 	img := benchImage(benchImageWidth, benchImageHeight)
 	opts := benchWriteOptionsDXT5()
+
 	var buf bytes.Buffer
+
 	if err := EncodeWithOptions(&buf, img, &opts); err != nil {
 		b.Fatalf("prepare input: %v", err)
 	}
+
 	data := buf.Bytes()
 	dec := NewDecoder()
 

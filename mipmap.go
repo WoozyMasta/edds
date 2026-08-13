@@ -7,6 +7,7 @@ package edds
 // calculateMipMapCount calculates the number of mipmap levels for a given width and height.
 func calculateMipMapCount(width, height int) (int, error) {
 	count := 1
+
 	w, err := u32FromInt(width)
 	if err != nil {
 		return 0, err
@@ -19,9 +20,11 @@ func calculateMipMapCount(width, height int) (int, error) {
 
 	for w > 1 || h > 1 {
 		count++
+
 		if w > 1 {
 			w /= 2
 		}
+
 		if h > 1 {
 			h /= 2
 		}

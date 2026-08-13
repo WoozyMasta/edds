@@ -13,13 +13,15 @@ import (
 // writeFileAtomic writes to a sibling temporary file and replaces path on success.
 func writeFileAtomic(path string, write func(*os.File) error) (err error) {
 	dir, base := filepath.Dir(path), filepath.Base(path)
+
 	temp, err := os.CreateTemp(dir, "."+base+".tmp-*")
 	if err != nil {
-		return fmt.Errorf("%w: %q: %v", ErrCreateFile, path, err)
+		return fmt.Errorf("%w: %q: %w", ErrCreateFile, path, err)
 	}
 
 	tempPath := temp.Name()
 	removeTemp := true
+
 	defer func() {
 		if removeTemp {
 			_ = temp.Close()
@@ -30,13 +32,16 @@ func writeFileAtomic(path string, write func(*os.File) error) (err error) {
 	if err := write(temp); err != nil {
 		return err
 	}
+
 	if err := temp.Close(); err != nil {
-		return fmt.Errorf("%w: close temporary file: %v", ErrAtomicWrite, err)
+		return fmt.Errorf("%w: close temporary file: %w", ErrAtomicWrite, err)
 	}
+
 	if err := replaceFile(tempPath, path); err != nil {
-		return fmt.Errorf("%w: replace %q: %v", ErrAtomicWrite, path, err)
+		return fmt.Errorf("%w: replace %q: %w", ErrAtomicWrite, path, err)
 	}
 
 	removeTemp = false
+
 	return nil
 }

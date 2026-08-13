@@ -25,6 +25,7 @@ func Example() {
 
 	img := image.NewNRGBA(image.Rect(0, 0, 2, 2))
 	img.SetNRGBA(0, 0, color.NRGBA{R: 255, A: 255})
+
 	path := filepath.Join(dir, "texture.edds")
 
 	if err := edds.Write(img, path); err != nil {
@@ -37,6 +38,7 @@ func Example() {
 	}
 
 	fmt.Println(decoded.Bounds())
+
 	// Output:
 	// (0,0)-(2,2)
 }
@@ -46,6 +48,7 @@ func ExampleEncode() {
 	img.SetNRGBA(0, 0, color.NRGBA{R: 255, A: 255})
 
 	var data bytes.Buffer
+
 	if err := edds.Encode(&data, img); err != nil {
 		panic(err)
 	}
@@ -56,6 +59,7 @@ func ExampleEncode() {
 	}
 
 	fmt.Println(decoded.Bounds())
+
 	// Output:
 	// (0,0)-(2,2)
 }
@@ -69,6 +73,7 @@ func ExampleWriteWithOptions() {
 
 	img := image.NewNRGBA(image.Rect(0, 0, 4, 4))
 	path := filepath.Join(dir, "texture.edds")
+
 	if err := edds.WriteWithOptions(img, path, &edds.WriteOptions{
 		Format:      bcn.FormatDXT5,
 		MaxMipMaps:  1,
@@ -83,6 +88,7 @@ func ExampleWriteWithOptions() {
 	}
 
 	fmt.Printf("%dx%d\n", config.Width, config.Height)
+
 	// Output:
 	// 4x4
 }

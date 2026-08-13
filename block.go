@@ -35,17 +35,18 @@ type blockHeader struct {
 func writeBlockData(w io.Writer, block *Block) error {
 	if block.Magic == BlockMagicLZ4 {
 		if err := binary.Write(w, binary.LittleEndian, block.UncompressedSize); err != nil {
-			return fmt.Errorf("%w: %v", ErrWriteUncompressedSize, err)
+			return fmt.Errorf("%w: %w", ErrWriteUncompressedSize, err)
 		}
+
 		if _, err := w.Write(block.Data); err != nil {
-			return fmt.Errorf("%w: %v", ErrWriteChunkStream, err)
+			return fmt.Errorf("%w: %w", ErrWriteChunkStream, err)
 		}
 
 		return nil
 	}
 
 	if _, err := w.Write(block.Data); err != nil {
-		return fmt.Errorf("%w: %v", ErrWriteBlockPayload, err)
+		return fmt.Errorf("%w: %w", ErrWriteBlockPayload, err)
 	}
 
 	return nil
@@ -56,23 +57,29 @@ func readBlockTableInto(dst []blockHeader, r io.Reader, mipMapCount uint32) ([]b
 	hdrs := ensureBlockHeaderSlots(dst, int(mipMapCount))[:0]
 	for i := range mipMapCount {
 		var magicBytes [4]byte
+
 		if _, err := io.ReadFull(r, magicBytes[:]); err != nil {
-			return nil, fmt.Errorf("%w: %d: %v", ErrBlockTableMagicRead, i, err)
+			return nil, fmt.Errorf("%w: %d: %w", ErrBlockTableMagicRead, i, err)
 		}
 
 		var magic string
+
 		switch magicBytes {
 		case [4]byte{'C', 'O', 'P', 'Y'}:
 			magic = BlockMagicCOPY
+
 		case [4]byte{'L', 'Z', '4', ' '}:
 			magic = BlockMagicLZ4
+
 		default:
 			// Keep the original bytes in the error path without allocating for known magic values.
 			magic = string(magicBytes[:])
 		}
+
 		var size int32
+
 		if err := binary.Read(r, binary.LittleEndian, &size); err != nil {
-			return nil, fmt.Errorf("%w: %d: %v", ErrBlockTableSizeRead, i, err)
+			return nil, fmt.Errorf("%w: %d: %w", ErrBlockTableSizeRead, i, err)
 		}
 
 		if magic != BlockMagicCOPY && magic != BlockMagicLZ4 {
@@ -97,6 +104,7 @@ func readBlockTable(r io.Reader, mipMapCount uint32) ([]blockHeader, error) {
 // readBlockBody reads one block body using a block table header.
 func readBlockBody(r io.Reader, h blockHeader) (*Block, error) {
 	block, _, err := readBlockBodyInto(nil, r, h)
+
 	return block, err
 }
 
@@ -108,7 +116,7 @@ func readBlockBodyInto(dst []byte, r io.Reader, h blockHeader) (*Block, []byte, 
 
 	data := ensureLen(dst, int(h.Size))
 	if _, err := io.ReadFull(r, data); err != nil {
-		return nil, data, fmt.Errorf("%w: %s: %v", ErrBlockBodyRead, h.Magic, err)
+		return nil, data, fmt.Errorf("%w: %s: %w", ErrBlockBodyRead, h.Magic, err)
 	}
 
 	return &Block{Magic: h.Magic, Size: h.Size, Data: data}, data, nil
@@ -119,6 +127,7 @@ func ensureBlockHeaderSlots(slots []blockHeader, n int) []blockHeader {
 	if cap(slots) < n {
 		next := make([]blockHeader, n)
 		copy(next, slots)
+
 		return next
 	}
 
