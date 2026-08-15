@@ -15,7 +15,10 @@ import (
 )
 
 const (
-	benchImageWidth  = 1024
+	// benchImageWidth is the source texture width in pixels for the I/O benchmarks.
+	benchImageWidth = 1024
+
+	// benchImageHeight is the source texture height in pixels for the I/O benchmarks.
 	benchImageHeight = 1024
 )
 
@@ -169,6 +172,7 @@ func benchReportCompressionRatio(b *testing.B, rawBytes, storedBytes int64) {
 	b.ReportMetric(float64(rawBytes)/float64(storedBytes), "raw/stored")
 }
 
+// BenchmarkStageGenerateMipmaps measures generation of a full mip chain down to 1x1.
 func BenchmarkStageGenerateMipmaps(b *testing.B) {
 	img := benchImage(benchImageWidth, benchImageHeight)
 
@@ -181,6 +185,7 @@ func BenchmarkStageGenerateMipmaps(b *testing.B) {
 	}
 }
 
+// BenchmarkStageGenerateMipmapsByLimit compares generation capped at one and four levels.
 func BenchmarkStageGenerateMipmapsByLimit(b *testing.B) {
 	img := benchImage(benchImageWidth, benchImageHeight)
 
@@ -203,6 +208,7 @@ func BenchmarkStageGenerateMipmapsByLimit(b *testing.B) {
 	}
 }
 
+// BenchmarkStageEncodeMipChainDXT5 measures DXT5 encoding of a prebuilt mip chain.
 func BenchmarkStageEncodeMipChainDXT5(b *testing.B) {
 	img := benchImage(benchImageWidth, benchImageHeight)
 	opts := benchWriteOptionsDXT5()
@@ -217,6 +223,7 @@ func BenchmarkStageEncodeMipChainDXT5(b *testing.B) {
 	}
 }
 
+// BenchmarkStageCompressBlocksDXT5 compares COPY, LZ4, and LZ4HC on pre-encoded DXT5 mips.
 func BenchmarkStageCompressBlocksDXT5(b *testing.B) {
 	img := benchImage(benchImageWidth, benchImageHeight)
 	opts := benchWriteOptionsDXT5()
@@ -250,6 +257,7 @@ func BenchmarkStageCompressBlocksDXT5(b *testing.B) {
 	}
 }
 
+// BenchmarkContainerWriteFromBlocksDXT5 measures file output from pre-encoded DXT5 mips across compression modes.
 func BenchmarkContainerWriteFromBlocksDXT5(b *testing.B) {
 	img := benchImage(benchImageWidth, benchImageHeight)
 	opts := benchWriteOptionsDXT5()
@@ -286,6 +294,7 @@ func BenchmarkContainerWriteFromBlocksDXT5(b *testing.B) {
 	}
 }
 
+// BenchmarkMainFlowWriteDXT5 measures writing an LZ4-compressed DXT5 mip chain from source pixels.
 func BenchmarkMainFlowWriteDXT5(b *testing.B) {
 	img := benchImage(benchImageWidth, benchImageHeight)
 	path := filepath.Join(b.TempDir(), "main_flow_write_dxt5.edds")
@@ -302,6 +311,7 @@ func BenchmarkMainFlowWriteDXT5(b *testing.B) {
 	}
 }
 
+// BenchmarkMainFlowEncodeDXT5Reuse measures DXT5 stream encoding with a reusable encoder and buffer.
 func BenchmarkMainFlowEncodeDXT5Reuse(b *testing.B) {
 	img := benchImage(benchImageWidth, benchImageHeight)
 	opts := benchWriteOptionsDXT5()
@@ -322,6 +332,7 @@ func BenchmarkMainFlowEncodeDXT5Reuse(b *testing.B) {
 	}
 }
 
+// BenchmarkMainFlowWriteBGRA8 measures writing an LZ4-compressed BGRA8 mip chain from source pixels.
 func BenchmarkMainFlowWriteBGRA8(b *testing.B) {
 	img := benchImage(benchImageWidth, benchImageHeight)
 	path := filepath.Join(b.TempDir(), "main_flow_write_bgra8.edds")
@@ -338,6 +349,7 @@ func BenchmarkMainFlowWriteBGRA8(b *testing.B) {
 	}
 }
 
+// BenchmarkMainFlowReadDXT5 measures reading the largest mip from an LZ4-compressed DXT5 file.
 func BenchmarkMainFlowReadDXT5(b *testing.B) {
 	img := benchImage(benchImageWidth, benchImageHeight)
 	opts := benchWriteOptionsDXT5()
@@ -354,6 +366,7 @@ func BenchmarkMainFlowReadDXT5(b *testing.B) {
 	}
 }
 
+// BenchmarkMainFlowDecodeDXT5Reuse measures DXT5 stream decoding with a reusable decoder.
 func BenchmarkMainFlowDecodeDXT5Reuse(b *testing.B) {
 	img := benchImage(benchImageWidth, benchImageHeight)
 	opts := benchWriteOptionsDXT5()
@@ -378,6 +391,7 @@ func BenchmarkMainFlowDecodeDXT5Reuse(b *testing.B) {
 	}
 }
 
+// BenchmarkMainFlowReadBGRA8 measures reading the largest mip from an LZ4-compressed BGRA8 file.
 func BenchmarkMainFlowReadBGRA8(b *testing.B) {
 	img := benchImage(benchImageWidth, benchImageHeight)
 	opts := benchWriteOptionsBGRA8()

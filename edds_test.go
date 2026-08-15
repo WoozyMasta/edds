@@ -17,11 +17,13 @@ import (
 	"github.com/woozymasta/bcn"
 )
 
+// maxReadRequestReader exposes a non-seekable reader with a per-call read limit.
 type maxReadRequestReader struct {
-	r   *bytes.Reader
-	max int
+	r   *bytes.Reader // source bytes
+	max int           // maximum number of bytes requested in a single Read call
 }
 
+// Read rejects oversized requests before consuming any bytes.
 func (r *maxReadRequestReader) Read(p []byte) (int, error) {
 	if len(p) > r.max {
 		return 0, errors.New("read request exceeds maximum")
@@ -30,6 +32,7 @@ func (r *maxReadRequestReader) Read(p []byte) (int, error) {
 	return r.r.Read(p)
 }
 
+// TestCompressRoundTrip checks byte-for-byte recovery across COPY and LZ4 compression modes.
 func TestCompressRoundTrip(t *testing.T) {
 	data := make([]byte, 128*1024)
 	for i := range data {
@@ -69,6 +72,7 @@ func TestCompressRoundTrip(t *testing.T) {
 	}
 }
 
+// TestCompressInvalidOptions checks rejection of unsupported modes and out-of-range compression settings.
 func TestCompressInvalidOptions(t *testing.T) {
 	t.Parallel()
 
@@ -88,6 +92,7 @@ func TestCompressInvalidOptions(t *testing.T) {
 	}
 }
 
+// TestWriteRead checks that reading a BGRA8 file with mipmaps recovers the full-resolution pixels.
 func TestWriteRead(t *testing.T) {
 	img := image.NewNRGBA(image.Rect(0, 0, 8, 8))
 
@@ -127,6 +132,7 @@ func TestWriteRead(t *testing.T) {
 	}
 }
 
+// TestStreamEncodeDecode checks pixel fidelity for a single BGRA8 mip stored in a COPY block.
 func TestStreamEncodeDecode(t *testing.T) {
 	t.Parallel()
 
@@ -170,6 +176,7 @@ func TestStreamEncodeDecode(t *testing.T) {
 	}
 }
 
+// TestDecodeNonSeekableStream checks that decoding preserves pixels with reads capped at 64 KiB.
 func TestDecodeNonSeekableStream(t *testing.T) {
 	t.Parallel()
 
@@ -200,6 +207,8 @@ func TestDecodeNonSeekableStream(t *testing.T) {
 	}
 }
 
+// TestCurrentBlockTableErrorsDoNotFallbackToLegacy checks that a corrupt current-format block
+// yields a decompression error through both stream and file APIs.
 func TestCurrentBlockTableErrorsDoNotFallbackToLegacy(t *testing.T) {
 	t.Parallel()
 
@@ -243,6 +252,7 @@ func TestCurrentBlockTableErrorsDoNotFallbackToLegacy(t *testing.T) {
 	assertCurrentBlockTableError(t, err)
 }
 
+// TestWriteWithFormatAndOptions checks that the config reader recovers dimensions from a DXT5 file.
 func TestWriteWithFormatAndOptions(t *testing.T) {
 	img := image.NewNRGBA(image.Rect(0, 0, 16, 16))
 
@@ -278,6 +288,8 @@ func TestWriteWithFormatAndOptions(t *testing.T) {
 	}
 }
 
+// TestWriteFromBlocksWithCompressionValidation checks errors for missing mips,
+// unknown formats, and incorrectly sized payloads.
 func TestWriteFromBlocksWithCompressionValidation(t *testing.T) {
 	t.Parallel()
 
@@ -331,6 +343,7 @@ func TestWriteFromBlocksWithCompressionValidation(t *testing.T) {
 	}
 }
 
+// TestEncodeFromBlocksWithCompression checks pixel fidelity when wrapping a pre-encoded BGRA8 mip in a COPY block.
 func TestEncodeFromBlocksWithCompression(t *testing.T) {
 	t.Parallel()
 
@@ -373,6 +386,7 @@ func TestEncodeFromBlocksWithCompression(t *testing.T) {
 	}
 }
 
+// TestDetectFormatTable checks DDS format detection from legacy masks, FourCCs, and DXGI codes.
 func TestDetectFormatTable(t *testing.T) {
 	t.Parallel()
 
@@ -509,6 +523,7 @@ func TestDetectFormatTable(t *testing.T) {
 	}
 }
 
+// TestExpectedDataLengthTable checks mip payload sizes for packed pixels and partial 4x4 blocks.
 func TestExpectedDataLengthTable(t *testing.T) {
 	t.Parallel()
 
@@ -545,6 +560,7 @@ func TestExpectedDataLengthTable(t *testing.T) {
 	}
 }
 
+// TestWorkbenchCorpus checks format detection, mip counts, and decoded dimensions against Workbench fixtures.
 func TestWorkbenchCorpus(t *testing.T) {
 	tests := []struct {
 		name   string
@@ -600,6 +616,7 @@ func TestWorkbenchCorpus(t *testing.T) {
 	}
 }
 
+// TestDecodeRejectsUnsupportedDX10TextureTypes checks that DX10 arrays, cubemaps, and volumes are rejected.
 func TestDecodeRejectsUnsupportedDX10TextureTypes(t *testing.T) {
 	data, err := os.ReadFile(filepath.Join("testdata", "corpus", "mip-grid-256-ColorHQCompression.edds"))
 	if err != nil {
@@ -636,6 +653,7 @@ func TestDecodeRejectsUnsupportedDX10TextureTypes(t *testing.T) {
 	}
 }
 
+// TestCalculateMipMapCount checks full mip-chain lengths for square and one-pixel-high textures.
 func TestCalculateMipMapCount(t *testing.T) {
 	t.Parallel()
 
@@ -665,6 +683,7 @@ func TestCalculateMipMapCount(t *testing.T) {
 	}
 }
 
+// TestReadLimits checks default bounds, invalid overrides, and rejection of oversized decode inputs.
 func TestReadLimits(t *testing.T) {
 	t.Parallel()
 
@@ -766,6 +785,7 @@ func TestReadLimits(t *testing.T) {
 	}
 }
 
+// TestReadBlockTableErrors checks distinct errors for unknown block markers and negative block sizes.
 func TestReadBlockTableErrors(t *testing.T) {
 	t.Parallel()
 
@@ -798,6 +818,7 @@ func TestReadBlockTableErrors(t *testing.T) {
 	})
 }
 
+// TestWriteWithFormatAndCompressionCOPYPath checks pixel fidelity with container compression disabled.
 func TestWriteWithFormatAndCompressionCOPYPath(t *testing.T) {
 	t.Parallel()
 
@@ -834,6 +855,8 @@ func TestWriteWithFormatAndCompressionCOPYPath(t *testing.T) {
 	}
 }
 
+// TestWriteFileAtomic checks that failed writes preserve the destination, successful writes
+// replace it, and temporary files are cleaned up.
 func TestWriteFileAtomic(t *testing.T) {
 	t.Parallel()
 

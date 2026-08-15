@@ -18,14 +18,26 @@ import (
 )
 
 const (
-	defaultMaxReadMipMaps      = 32
-	defaultMaxReadBlockBytes   = 1 << 30
-	defaultMaxReadDecodedBytes = 1 << 30
-	defaultMaxReadImageBytes   = 1 << 30
-	defaultMaxReadInputBytes   = 2 << 30
+	// defaultMaxReadMipMaps caps the number of entries in the EDDS block table.
+	defaultMaxReadMipMaps = 32
 
+	// defaultMaxReadBlockBytes caps the stored size of a single EDDS block body.
+	defaultMaxReadBlockBytes = 1 << 30
+
+	// defaultMaxReadDecodedBytes caps the mip payload after EDDS decompression.
+	defaultMaxReadDecodedBytes = 1 << 30
+
+	// defaultMaxReadImageBytes caps the pixel buffer for the decoded NRGBA image.
+	defaultMaxReadImageBytes = 1 << 30
+
+	// defaultMaxReadInputBytes caps input size before adjustment for the platform int range.
+	defaultMaxReadInputBytes = 2 << 30
+
+	// dx10ResourceDimensionTexture2D is the DX10 resource dimension value for 2D textures.
 	dx10ResourceDimensionTexture2D = 3
-	dx10MiscTextureCube            = 0x4
+
+	// dx10MiscTextureCube is the DX10 miscellaneous flag that marks a cubemap.
+	dx10MiscTextureCube = 0x4
 )
 
 // ReadOptions configures EDDS reading (e.g. BCn decode workers).
@@ -44,12 +56,13 @@ type ReadOptions struct {
 	MaxInputBytes int64
 }
 
+// readLimits holds the effective decoder bounds after applying defaults and validating overrides.
 type readLimits struct {
-	maxMipMaps      uint32
-	maxBlockBytes   int
-	maxDecodedBytes int
-	maxImageBytes   int
-	maxInputBytes   int64
+	maxMipMaps      uint32 // maximum block table entries
+	maxBlockBytes   int    // maximum stored bytes per block body
+	maxDecodedBytes int    // maximum bytes per mip payload after EDDS decompression
+	maxImageBytes   int    // maximum bytes in the decoded NRGBA pixel buffer
+	maxInputBytes   int64  // maximum input bytes where the total input size is checked
 }
 
 // limitedReader stops a sequential decode after the configured input limit.

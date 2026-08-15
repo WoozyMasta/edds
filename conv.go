@@ -5,8 +5,13 @@
 package edds
 
 const (
-	maxInt    = int(^uint(0) >> 1)
-	maxInt32  = int(^uint32(0) >> 1)
+	// maxInt bounds lengths and sizes represented by the native int type.
+	maxInt = int(^uint(0) >> 1)
+
+	// maxInt32 bounds sizes stored in signed EDDS block fields.
+	maxInt32 = int(^uint32(0) >> 1)
+
+	// maxUint32 bounds values stored in unsigned DDS header fields.
 	maxUint32 = uint64(^uint32(0))
 )
 

@@ -9,6 +9,7 @@ import (
 	"testing"
 )
 
+// FuzzReadEDDSHeaders exercises DDS header parsing with arbitrary inputs up to 4 KiB.
 func FuzzReadEDDSHeaders(f *testing.F) {
 	f.Add([]byte{})
 	f.Add([]byte("DDS "))
@@ -26,6 +27,8 @@ func FuzzReadEDDSHeaders(f *testing.F) {
 	})
 }
 
+// FuzzDecompressBlock varies the block marker, payload, and expected output length
+// with the payload length and expected output length each capped at 64 KiB.
 func FuzzDecompressBlock(f *testing.F) {
 	f.Add(BlockMagicCOPY, []byte{}, 0)
 	f.Add(BlockMagicCOPY, []byte{1, 2, 3}, 3)

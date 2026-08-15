@@ -18,6 +18,7 @@ import (
 	"github.com/woozymasta/bcn"
 )
 
+// TestSwizzleProfiles checks the exact channel mapping for each profile and rejection of unknown profiles.
 func TestSwizzleProfiles(t *testing.T) {
 	src := image.NewNRGBA(image.Rect(0, 0, 1, 1))
 	src.SetNRGBA(0, 0, color.NRGBA{R: 10, G: 20, B: 30, A: 40})
@@ -56,6 +57,7 @@ func TestSwizzleProfiles(t *testing.T) {
 	}
 }
 
+// TestEncodeWithSwizzleProfile checks that both stream and file writers store the selected channel mapping.
 func TestEncodeWithSwizzleProfile(t *testing.T) {
 	src := image.NewNRGBA(image.Rect(0, 0, 4, 4))
 
@@ -111,6 +113,8 @@ func TestEncodeWithSwizzleProfile(t *testing.T) {
 	}
 }
 
+// TestWorkbenchSwizzleCorpus compares decoded Workbench fixtures with the expected channel mapping,
+// allowing for compression error and checking noise alpha for variation.
 func TestWorkbenchSwizzleCorpus(t *testing.T) {
 	source := loadPNGNRGBA(t, filepath.Join("testdata", "corpus", "mip-grid-256.png"))
 	tests := []struct {
@@ -191,6 +195,7 @@ func TestWorkbenchSwizzleCorpus(t *testing.T) {
 	}
 }
 
+// loadPNGNRGBA loads a PNG fixture into a non-premultiplied pixel buffer and fails the test on read errors.
 func loadPNGNRGBA(t *testing.T, path string) *image.NRGBA {
 	t.Helper()
 
@@ -212,6 +217,8 @@ func loadPNGNRGBA(t *testing.T, path string) *image.NRGBA {
 	return result
 }
 
+// meanAbsoluteChannelError returns the mean absolute pixel difference
+// for each selected channel in RGBA order, starting at red. Both images must share bounds.
 func meanAbsoluteChannelError(expected, got *image.NRGBA, channels int) []float64 {
 	errors := make([]float64, channels)
 	pixels := expected.Bounds().Dx() * expected.Bounds().Dy()
@@ -239,6 +246,7 @@ func meanAbsoluteChannelError(expected, got *image.NRGBA, channels int) []float6
 	return errors
 }
 
+// alphaValueCount returns the number of distinct alpha values in the image.
 func alphaValueCount(img *image.NRGBA) int {
 	values := [256]bool{}
 

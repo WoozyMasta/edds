@@ -16,6 +16,7 @@ import (
 	"github.com/woozymasta/edds"
 )
 
+// Example shows how to write an EDDS file and read back its largest mip.
 func Example() {
 	dir, err := os.MkdirTemp("", "edds-example-")
 	if err != nil {
@@ -43,6 +44,7 @@ func Example() {
 	// (0,0)-(2,2)
 }
 
+// ExampleEncode shows how to round-trip an image through an in-memory EDDS stream.
 func ExampleEncode() {
 	img := image.NewNRGBA(image.Rect(0, 0, 2, 2))
 	img.SetNRGBA(0, 0, color.NRGBA{R: 255, A: 255})
@@ -64,6 +66,8 @@ func ExampleEncode() {
 	// (0,0)-(2,2)
 }
 
+// ExampleWriteWithOptions shows how to write a single DXT5 mip with LZ4 compression
+// and read the dimensions without decoding pixels.
 func ExampleWriteWithOptions() {
 	dir, err := os.MkdirTemp("", "edds-example-")
 	if err != nil {
