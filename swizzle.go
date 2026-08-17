@@ -9,11 +9,6 @@ import (
 	"image"
 )
 
-// SwizzleProfile selects a Workbench-compatible channel transform before encoding.
-// Profiles transform pixel storage only; EDDS files do not record the selected profile.
-// Workbench ColorNoise is omitted because it generates alpha noise rather than remapping channels.
-type SwizzleProfile uint8
-
 const (
 	// SwizzleProfileNone leaves channels unchanged.
 	SwizzleProfileNone SwizzleProfile = iota
@@ -36,6 +31,11 @@ const (
 	// SwizzleProfileTerrainSuperTexture leaves RGBA channels unchanged.
 	SwizzleProfileTerrainSuperTexture
 )
+
+// SwizzleProfile selects a Workbench-compatible channel transform before encoding.
+// Profiles transform pixel storage only; EDDS files do not record the selected profile.
+// Workbench ColorNoise is omitted because it generates alpha noise rather than remapping channels.
+type SwizzleProfile uint8
 
 // String returns the Workbench profile name.
 func (profile SwizzleProfile) String() string {

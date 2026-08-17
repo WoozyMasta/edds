@@ -34,6 +34,17 @@ type WriteOptions struct {
 	Compress bool
 }
 
+// Encoder encodes EDDS streams while reusing internal buffers across calls.
+// An Encoder is NOT safe for concurrent use; create one per worker goroutine.
+type Encoder struct {
+	mips          []*image.NRGBA
+	swizzledMips  []*image.NRGBA
+	payloads      [][]byte
+	blockPayloads [][]byte
+	blocks        []*Block
+	compressor    blockCompressor
+}
+
 // Write writes an EDDS file with a full mip chain.
 func Write(img image.Image, path string) error {
 	return WriteWithOptions(img, path, nil)
@@ -142,17 +153,6 @@ func EncodeFromBlocksWithCompressionOptions(
 	return NewEncoder().writeFromBlocks(w, format, width, height, mipmaps, compression)
 }
 
-// Encoder encodes EDDS streams while reusing internal buffers across calls.
-// An Encoder is NOT safe for concurrent use; create one per worker goroutine.
-type Encoder struct {
-	mips          []*image.NRGBA
-	swizzledMips  []*image.NRGBA
-	payloads      [][]byte
-	blockPayloads [][]byte
-	blocks        []*Block
-	compressor    blockCompressor
-}
-
 // NewEncoder returns a ready-to-use Encoder.
 func NewEncoder() *Encoder {
 	return &Encoder{}
@@ -219,31 +219,6 @@ func (e *Encoder) EncodeFromBlocksWithCompressionOptions(
 	return e.writeFromBlocks(w, format, width, height, mipmaps, compression)
 }
 
-// normalizeWriteOptions normalizes the write options.
-func normalizeWriteOptions(opts *WriteOptions) WriteOptions {
-	cfg := WriteOptions{
-		Format:      bcn.FormatBGRA8,
-		MaxMipMaps:  0,
-		Compression: CompressionOptions{Mode: CompressionLZ4},
-		Compress:    true,
-	}
-	if opts == nil {
-		return cfg
-	}
-
-	if opts.Format != bcn.FormatUnknown {
-		cfg.Format = opts.Format
-	}
-
-	cfg.MaxMipMaps = opts.MaxMipMaps
-	cfg.SwizzleProfile = opts.SwizzleProfile
-	cfg.Compress = opts.Compress
-	cfg.Compression = opts.Compression
-	cfg.EncodeOptions = opts.EncodeOptions
-
-	return cfg
-}
-
 // WriteFromBlocks writes an EDDS file from pre-encoded mip payloads.
 // The mipmaps slice must be ordered from largest to smallest.
 func WriteFromBlocks(path string, format bcn.Format, width, height int, mipmaps [][]byte) error {
@@ -292,6 +267,31 @@ func WriteFromBlocksWithCompressionOptions(
 	}
 
 	return writeFromBlocks(path, format, width, height, mipmaps, compression)
+}
+
+// normalizeWriteOptions normalizes the write options.
+func normalizeWriteOptions(opts *WriteOptions) WriteOptions {
+	cfg := WriteOptions{
+		Format:      bcn.FormatBGRA8,
+		MaxMipMaps:  0,
+		Compression: CompressionOptions{Mode: CompressionLZ4},
+		Compress:    true,
+	}
+	if opts == nil {
+		return cfg
+	}
+
+	if opts.Format != bcn.FormatUnknown {
+		cfg.Format = opts.Format
+	}
+
+	cfg.MaxMipMaps = opts.MaxMipMaps
+	cfg.SwizzleProfile = opts.SwizzleProfile
+	cfg.Compress = opts.Compress
+	cfg.Compression = opts.Compression
+	cfg.EncodeOptions = opts.EncodeOptions
+
+	return cfg
 }
 
 // writeWithOptions writes an EDDS file with full low-level options.

@@ -50,6 +50,16 @@ type normalizedCompressionOptions struct {
 	chunkSize int
 }
 
+// blockCompressor keeps temporary LZ4 buffers for repeated block compression.
+type blockCompressor struct {
+	compressBuf []byte
+}
+
+// blockDecompressor keeps the rolling LZ4 dictionary for repeated block decompression.
+type blockDecompressor struct {
+	dict []byte
+}
+
 // String returns the stable display name for a compression mode.
 func (m CompressionMode) String() string {
 	switch m {
@@ -294,11 +304,6 @@ func compressBlockWithOptions(data []byte, opts normalizedCompressionOptions) (*
 	}, nil
 }
 
-// blockCompressor keeps temporary LZ4 buffers for repeated block compression.
-type blockCompressor struct {
-	compressBuf []byte
-}
-
 // compressBlock compresses raw data into dst when possible
 // and returns the retained output buffer.
 func (c *blockCompressor) compressBlock(dst, data []byte, opts normalizedCompressionOptions) (*Block, []byte, error) {
@@ -442,11 +447,6 @@ func compressedStreamCapacity(dataLen, chunkSize int, minRatio float64) int {
 	}
 
 	return capacity
-}
-
-// blockDecompressor keeps the rolling LZ4 dictionary for repeated block decompression.
-type blockDecompressor struct {
-	dict []byte
 }
 
 // decompressBlock inflates an EDDS block into raw data.

@@ -56,6 +56,19 @@ type ReadOptions struct {
 	MaxInputBytes int64
 }
 
+// Decoder decodes EDDS streams while reusing internal buffers across calls.
+//
+// A Decoder is NOT safe for concurrent use.
+// The returned image shares the Decoder's reusable pixel buffer and is only valid
+// until the next Decode call on the same Decoder.
+type Decoder struct {
+	img          *image.NRGBA
+	blockTable   []blockHeader
+	blockData    []byte
+	raw          []byte
+	decompressor blockDecompressor
+}
+
 // readLimits holds the effective decoder bounds after applying defaults and validating overrides.
 type readLimits struct {
 	maxMipMaps      uint32 // maximum block table entries
@@ -85,64 +98,6 @@ func (r *limitedReader) Read(p []byte) (int, error) {
 	r.remaining -= int64(n)
 
 	return n, err
-}
-
-// normalizeReadLimits applies default limits and validates caller-provided overrides.
-func normalizeReadLimits(opts *ReadOptions) (readLimits, error) {
-	limits := readLimits{
-		maxMipMaps:      defaultMaxReadMipMaps,
-		maxBlockBytes:   defaultMaxReadBlockBytes,
-		maxDecodedBytes: defaultMaxReadDecodedBytes,
-		maxImageBytes:   defaultMaxReadImageBytes,
-		maxInputBytes:   min(int64(defaultMaxReadInputBytes), int64(maxInt-1)),
-	}
-	if opts == nil {
-		return limits, nil
-	}
-
-	if opts.MaxMipMaps > defaultMaxReadMipMaps {
-		return readLimits{}, fmt.Errorf(
-			"%w: MaxMipMaps must not exceed %d",
-			ErrInvalidReadOptions, defaultMaxReadMipMaps,
-		)
-	}
-
-	if opts.MaxMipMaps > 0 {
-		limits.maxMipMaps = opts.MaxMipMaps
-	}
-
-	if opts.MaxBlockBytes < 0 ||
-		opts.MaxDecodedBytes < 0 ||
-		opts.MaxImageBytes < 0 ||
-		opts.MaxInputBytes < 0 {
-		return readLimits{}, fmt.Errorf("%w: limits must not be negative", ErrInvalidReadOptions)
-	}
-
-	if opts.MaxBlockBytes > maxInt32 {
-		return readLimits{}, fmt.Errorf("%w: MaxBlockBytes exceeds EDDS block capacity", ErrInvalidReadOptions)
-	}
-
-	if opts.MaxBlockBytes > 0 {
-		limits.maxBlockBytes = opts.MaxBlockBytes
-	}
-
-	if opts.MaxDecodedBytes > 0 {
-		limits.maxDecodedBytes = opts.MaxDecodedBytes
-	}
-
-	if opts.MaxImageBytes > 0 {
-		limits.maxImageBytes = opts.MaxImageBytes
-	}
-
-	if opts.MaxInputBytes > 0 {
-		if opts.MaxInputBytes >= int64(maxInt) {
-			return readLimits{}, fmt.Errorf("%w: MaxInputBytes exceeds platform capacity", ErrInvalidReadOptions)
-		}
-
-		limits.maxInputBytes = opts.MaxInputBytes
-	}
-
-	return limits, nil
 }
 
 // ReadConfig reads EDDS file configuration without decoding image data.
@@ -256,18 +211,6 @@ func ReadWithOptions(path string, opts *ReadOptions) (image.Image, error) {
 	return rgbaData, nil
 }
 
-// Decoder decodes EDDS streams while reusing internal buffers across calls.
-// A Decoder is NOT safe for concurrent use.
-// The returned image shares the Decoder's reusable pixel buffer and is only valid
-// until the next Decode call on the same Decoder.
-type Decoder struct {
-	img          *image.NRGBA
-	blockTable   []blockHeader
-	blockData    []byte
-	raw          []byte
-	decompressor blockDecompressor
-}
-
 // NewDecoder returns a ready-to-use Decoder.
 func NewDecoder() *Decoder {
 	return &Decoder{}
@@ -292,6 +235,64 @@ func (d *Decoder) DecodeWithOptions(r io.Reader, opts *ReadOptions) (image.Image
 	stream := bufio.NewReader(&limitedReader{r: r, remaining: limits.maxInputBytes})
 
 	return d.decodeStream(stream, opts, limits)
+}
+
+// normalizeReadLimits applies default limits and validates caller-provided overrides.
+func normalizeReadLimits(opts *ReadOptions) (readLimits, error) {
+	limits := readLimits{
+		maxMipMaps:      defaultMaxReadMipMaps,
+		maxBlockBytes:   defaultMaxReadBlockBytes,
+		maxDecodedBytes: defaultMaxReadDecodedBytes,
+		maxImageBytes:   defaultMaxReadImageBytes,
+		maxInputBytes:   min(int64(defaultMaxReadInputBytes), int64(maxInt-1)),
+	}
+	if opts == nil {
+		return limits, nil
+	}
+
+	if opts.MaxMipMaps > defaultMaxReadMipMaps {
+		return readLimits{}, fmt.Errorf(
+			"%w: MaxMipMaps must not exceed %d",
+			ErrInvalidReadOptions, defaultMaxReadMipMaps,
+		)
+	}
+
+	if opts.MaxMipMaps > 0 {
+		limits.maxMipMaps = opts.MaxMipMaps
+	}
+
+	if opts.MaxBlockBytes < 0 ||
+		opts.MaxDecodedBytes < 0 ||
+		opts.MaxImageBytes < 0 ||
+		opts.MaxInputBytes < 0 {
+		return readLimits{}, fmt.Errorf("%w: limits must not be negative", ErrInvalidReadOptions)
+	}
+
+	if opts.MaxBlockBytes > maxInt32 {
+		return readLimits{}, fmt.Errorf("%w: MaxBlockBytes exceeds EDDS block capacity", ErrInvalidReadOptions)
+	}
+
+	if opts.MaxBlockBytes > 0 {
+		limits.maxBlockBytes = opts.MaxBlockBytes
+	}
+
+	if opts.MaxDecodedBytes > 0 {
+		limits.maxDecodedBytes = opts.MaxDecodedBytes
+	}
+
+	if opts.MaxImageBytes > 0 {
+		limits.maxImageBytes = opts.MaxImageBytes
+	}
+
+	if opts.MaxInputBytes > 0 {
+		if opts.MaxInputBytes >= int64(maxInt) {
+			return readLimits{}, fmt.Errorf("%w: MaxInputBytes exceeds platform capacity", ErrInvalidReadOptions)
+		}
+
+		limits.maxInputBytes = opts.MaxInputBytes
+	}
+
+	return limits, nil
 }
 
 // decodeReadSeeker decodes an EDDS stream and supports seeking back for legacy input.
