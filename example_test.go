@@ -22,7 +22,12 @@ func Example() {
 	if err != nil {
 		panic(err)
 	}
-	defer os.RemoveAll(dir)
+
+	defer func() {
+		if err := os.RemoveAll(dir); err != nil {
+			panic(err)
+		}
+	}()
 
 	img := image.NewNRGBA(image.Rect(0, 0, 2, 2))
 	img.SetNRGBA(0, 0, color.NRGBA{R: 255, A: 255})
@@ -73,7 +78,12 @@ func ExampleWriteWithOptions() {
 	if err != nil {
 		panic(err)
 	}
-	defer os.RemoveAll(dir)
+
+	defer func() {
+		if err := os.RemoveAll(dir); err != nil {
+			panic(err)
+		}
+	}()
 
 	img := image.NewNRGBA(image.Rect(0, 0, 4, 4))
 	path := filepath.Join(dir, "texture.edds")

@@ -61,9 +61,9 @@ func TestSwizzleProfiles(t *testing.T) {
 func TestEncodeWithSwizzleProfile(t *testing.T) {
 	src := image.NewNRGBA(image.Rect(0, 0, 4, 4))
 
-	for y := range 4 {
-		for x := range 4 {
-			src.SetNRGBA(x, y, color.NRGBA{R: uint8(x * 30), G: uint8(y * 30), B: 100, A: 200})
+	for y := range uint8(4) {
+		for x := range uint8(4) {
+			src.SetNRGBA(int(x), int(y), color.NRGBA{R: x * 30, G: y * 30, B: 100, A: 200})
 		}
 	}
 

@@ -96,9 +96,9 @@ func TestCompressInvalidOptions(t *testing.T) {
 func TestWriteRead(t *testing.T) {
 	img := image.NewNRGBA(image.Rect(0, 0, 8, 8))
 
-	for y := range 8 {
-		for x := range 8 {
-			img.Set(x, y, color.NRGBA{R: uint8(x * 30), G: uint8(y * 30), B: 100, A: 255})
+	for y := range uint8(8) {
+		for x := range uint8(8) {
+			img.SetNRGBA(int(x), int(y), color.NRGBA{R: x * 30, G: y * 30, B: 100, A: 255})
 		}
 	}
 
@@ -125,8 +125,8 @@ func TestWriteRead(t *testing.T) {
 
 	if !bytes.Equal(gotImg.Pix, img.Pix) {
 		// dump file for quick inspection when debugging
-		_ = os.WriteFile(filepath.Join(dir, "got.raw"), gotImg.Pix, 0o644)
-		_ = os.WriteFile(filepath.Join(dir, "want.raw"), img.Pix, 0o644)
+		_ = os.WriteFile(filepath.Join(dir, "got.raw"), gotImg.Pix, 0o600)
+		_ = os.WriteFile(filepath.Join(dir, "want.raw"), img.Pix, 0o600)
 
 		t.Fatalf("pixel mismatch")
 	}
@@ -671,6 +671,8 @@ func TestCalculateMipMapCount(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
 			got, err := calculateMipMapCount(tc.width, tc.height)
 			if err != nil {
 				t.Fatalf("calculateMipMapCount: %v", err)
