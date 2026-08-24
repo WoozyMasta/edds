@@ -37,7 +37,7 @@ func writeFileAtomic(path string, write func(*os.File) error) (err error) {
 		return fmt.Errorf("%w: close temporary file: %w", ErrAtomicWrite, err)
 	}
 
-	if err := replaceFile(tempPath, path); err != nil {
+	if err := os.Rename(tempPath, path); err != nil {
 		return fmt.Errorf("%w: replace %q: %w", ErrAtomicWrite, path, err)
 	}
 
