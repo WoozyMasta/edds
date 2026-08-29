@@ -36,7 +36,7 @@ func BenchmarkStageGenerateMipmaps(b *testing.B) {
 	b.SetBytes(int64(len(img.Pix)))
 	b.ResetTimer()
 
-	for b.Loop() {
+	for range b.N {
 		benchMipmaps(b, img, 0)
 	}
 }
@@ -57,7 +57,7 @@ func BenchmarkStageGenerateMipmapsByLimit(b *testing.B) {
 			b.SetBytes(int64(len(img.Pix)))
 			b.ResetTimer()
 
-			for b.Loop() {
+			for range b.N {
 				benchMipmaps(b, img, tc.maxMipMaps)
 			}
 		})
@@ -74,7 +74,7 @@ func BenchmarkStageEncodeMipChainDXT5(b *testing.B) {
 	b.SetBytes(benchImageBytes(mips))
 	b.ResetTimer()
 
-	for b.Loop() {
+	for range b.N {
 		benchPayloads(b, mips, opts.Format, opts.EncodeOptions)
 	}
 }
@@ -100,7 +100,7 @@ func BenchmarkStageCompressBlocksDXT5(b *testing.B) {
 			b.SetBytes(payloadBytes)
 			b.ResetTimer()
 
-			for b.Loop() {
+			for range b.N {
 				for i, payload := range payloads {
 					if _, err := compressBlockWithOptions(payload, compression); err != nil {
 						b.Fatalf("compress mipmap %d with %s: %v", i, tc.name, err)
@@ -108,6 +108,7 @@ func BenchmarkStageCompressBlocksDXT5(b *testing.B) {
 				}
 			}
 
+			b.StopTimer()
 			benchReportCompressionRatio(b, payloadBytes, storedBytes)
 		})
 	}
@@ -132,7 +133,7 @@ func BenchmarkContainerWriteFromBlocksDXT5(b *testing.B) {
 			b.SetBytes(payloadBytes)
 			b.ResetTimer()
 
-			for b.Loop() {
+			for range b.N {
 				if err := WriteFromBlocksWithCompressionOptions(
 					path,
 					opts.Format,
@@ -145,6 +146,7 @@ func BenchmarkContainerWriteFromBlocksDXT5(b *testing.B) {
 				}
 			}
 
+			b.StopTimer()
 			benchReportCompressionRatio(b, payloadBytes, storedBytes)
 		})
 	}
@@ -160,7 +162,7 @@ func BenchmarkMainFlowWriteDXT5(b *testing.B) {
 	b.SetBytes(int64(len(img.Pix)))
 	b.ResetTimer()
 
-	for b.Loop() {
+	for range b.N {
 		if err := WriteWithOptions(img, path, &opts); err != nil {
 			b.Fatalf("write: %v", err)
 		}
@@ -179,7 +181,7 @@ func BenchmarkMainFlowEncodeDXT5Reuse(b *testing.B) {
 	b.SetBytes(int64(len(img.Pix)))
 	b.ResetTimer()
 
-	for b.Loop() {
+	for range b.N {
 		buf.Reset()
 
 		if err := enc.EncodeWithOptions(&buf, img, &opts); err != nil {
@@ -198,7 +200,7 @@ func BenchmarkMainFlowWriteBGRA8(b *testing.B) {
 	b.SetBytes(int64(len(img.Pix)))
 	b.ResetTimer()
 
-	for b.Loop() {
+	for range b.N {
 		if err := WriteWithOptions(img, path, &opts); err != nil {
 			b.Fatalf("write: %v", err)
 		}
@@ -215,7 +217,7 @@ func BenchmarkMainFlowReadDXT5(b *testing.B) {
 	b.SetBytes(int64(len(img.Pix)))
 	b.ResetTimer()
 
-	for b.Loop() {
+	for range b.N {
 		if _, err := Read(path); err != nil {
 			b.Fatalf("read: %v", err)
 		}
@@ -240,7 +242,7 @@ func BenchmarkMainFlowDecodeDXT5Reuse(b *testing.B) {
 	b.SetBytes(int64(len(img.Pix)))
 	b.ResetTimer()
 
-	for b.Loop() {
+	for range b.N {
 		if _, err := dec.Decode(bytes.NewReader(data)); err != nil {
 			b.Fatalf("decode: %v", err)
 		}
@@ -257,7 +259,7 @@ func BenchmarkMainFlowReadBGRA8(b *testing.B) {
 	b.SetBytes(int64(len(img.Pix)))
 	b.ResetTimer()
 
-	for b.Loop() {
+	for range b.N {
 		if _, err := Read(path); err != nil {
 			b.Fatalf("read: %v", err)
 		}

@@ -10,7 +10,6 @@ import (
 	"image"
 	"io"
 	"os"
-	"slices"
 
 	"github.com/woozymasta/bcn"
 )
@@ -498,8 +497,8 @@ func writeFromBlocks(
 		}
 
 		// EDDS stores mip table entries from smallest to largest mip.
-		for i, v := range slices.Backward(blocks) {
-			block := v
+		for i := len(blocks) - 1; i >= 0; i-- {
+			block := blocks[i]
 			if _, err := f.WriteString(block.Magic); err != nil {
 				return fmt.Errorf("%w: mipmap %d: %w", ErrWriteBlockMagic, i, err)
 			}
@@ -510,8 +509,8 @@ func writeFromBlocks(
 		}
 
 		// Payload order mirrors the table order.
-		for i, v := range slices.Backward(blocks) {
-			if err := writeBlockData(f, v); err != nil {
+		for i := len(blocks) - 1; i >= 0; i-- {
+			if err := writeBlockData(f, blocks[i]); err != nil {
 				return fmt.Errorf("%w: mipmap %d: %w", ErrWriteBlockData, i, err)
 			}
 		}
@@ -601,8 +600,8 @@ func (e *Encoder) writeFromBlocks(
 	}
 
 	// EDDS stores mip table entries from smallest to largest mip.
-	for i, v := range slices.Backward(blocks) {
-		block := v
+	for i := len(blocks) - 1; i >= 0; i-- {
+		block := blocks[i]
 		if _, err := w.Write([]byte(block.Magic)); err != nil {
 			return fmt.Errorf("%w: mipmap %d: %w", ErrWriteBlockMagic, i, err)
 		}
@@ -613,8 +612,8 @@ func (e *Encoder) writeFromBlocks(
 	}
 
 	// Payload order mirrors the table order.
-	for i, v := range slices.Backward(blocks) {
-		if err := writeBlockData(w, v); err != nil {
+	for i := len(blocks) - 1; i >= 0; i-- {
+		if err := writeBlockData(w, blocks[i]); err != nil {
 			return fmt.Errorf("%w: mipmap %d: %w", ErrWriteBlockData, i, err)
 		}
 	}
