@@ -752,10 +752,12 @@ func TestReadLimits(t *testing.T) {
 		t.Fatalf("image size limit error = %v, want ErrReadLimitExceeded", err)
 	}
 
+	const maxDimension = int(min(uint64(maxInt), maxUint32))
+
 	if _, err := expectedDataLengthChecked(
 		bcn.FormatBC7,
-		int(^uint32(0)),
-		int(^uint32(0)),
+		maxDimension,
+		maxDimension,
 	); !errors.Is(
 		err,
 		ErrSizeOverflow,
