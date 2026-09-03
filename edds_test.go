@@ -72,6 +72,160 @@ func TestCompressRoundTrip(t *testing.T) {
 	}
 }
 
+// TestDependentLZ4Fixture checks independent BGRA fixtures through each read entry point.
+func TestDependentLZ4Fixture(t *testing.T) {
+	t.Parallel()
+
+	first, last := dependentLZ4FixtureChunks(t)
+	chunks := bytes.Join([][]byte{first, last}, nil)
+	wantPixels := []byte("CBADGFEHCBADGFE14325") // NRGBA for the fixture's BGRA bytes.
+
+	for _, layout := range []struct {
+		name  string
+		table bool
+	}{
+		{name: "current", table: true},
+		{name: "legacy-prefixless", table: false},
+	} {
+		t.Run(layout.name, func(t *testing.T) {
+			t.Parallel()
+
+			data := makeLZ4FixtureDDS(t, 5, chunks, layout.table)
+			path := filepath.Join(t.TempDir(), "dependent.edds")
+
+			if err := os.WriteFile(path, data, 0o600); err != nil {
+				t.Fatalf("write fixture: %v", err)
+			}
+
+			for _, reader := range []struct {
+				name   string
+				decode func() (image.Image, error)
+			}{
+				{name: "file", decode: func() (image.Image, error) { return Read(path) }},
+				{name: "seekable", decode: func() (image.Image, error) { return Decode(bytes.NewReader(data)) }},
+				{name: "sequential", decode: func() (image.Image, error) { return Decode(bytes.NewBuffer(data)) }},
+			} {
+				t.Run(reader.name, func(t *testing.T) {
+					t.Parallel()
+
+					img, err := reader.decode()
+					if err != nil {
+						t.Fatalf("decode fixture: %v", err)
+					}
+
+					pixels, ok := img.(*image.NRGBA)
+					if !ok {
+						t.Fatalf("decoded image type = %T, want *image.NRGBA", img)
+					}
+
+					if pixels.Bounds() != image.Rect(0, 0, 5, 1) || !bytes.Equal(pixels.Pix, wantPixels) {
+						t.Fatalf("decoded image = %v, %x, want 5x1, %x", pixels.Bounds(), pixels.Pix, wantPixels)
+					}
+				})
+			}
+		})
+	}
+}
+
+// TestLZ4RollingDictionary checks that a maximum-distance match spans a short intervening chunk.
+func TestLZ4RollingDictionary(t *testing.T) {
+	t.Parallel()
+
+	const (
+		firstBytes = 64 * 1024
+		literals   = "0123456789ABCDEF"
+		tail       = "tail1"
+		matchBytes = firstBytes - len(literals) - len(tail)
+		extension  = matchBytes - 19
+	)
+
+	// Sixteen literals, a distance-one run, then five final literals.
+	first := append([]byte{0xff, 1}, literals...)
+	first = append(first, 1, 0)
+	first = append(first, bytes.Repeat([]byte{0xff}, extension/255)...)
+	first = append(first, byte(extension%255), 0x50)
+	first = append(first, tail...)
+
+	chunks := makeLZ4FixtureChunk(t, first, 0)
+	chunks = append(chunks, makeLZ4FixtureChunk(t, []byte("\x80midpoint"), 0)...)
+	// At offset 65535, the seven-byte match starts at byte 9 of the first chunk.
+	last := []byte{0x03, 0xff, 0xff, 0x50, '1', '2', '3', '4', '5'}
+	chunks = append(chunks, makeLZ4FixtureChunk(t, last, 0x80)...)
+
+	want := append([]byte(literals), bytes.Repeat([]byte{'F'}, matchBytes)...)
+	want = append(want, "tail1midpoint9ABCDEF12345"...)
+
+	got, err := decompressBlock(&Block{Magic: BlockMagicLZ4, Data: chunks}, len(want))
+	if err != nil {
+		t.Fatalf("decode rolling dictionary fixture: %v", err)
+	}
+
+	if !bytes.Equal(got, want) {
+		t.Fatalf("rolling dictionary output differs, got %d bytes, want %d", len(got), len(want))
+	}
+}
+
+// TestLZ4DictionaryIsolation checks that dependent chunks need history from their own EDDS block.
+func TestLZ4DictionaryIsolation(t *testing.T) {
+	t.Parallel()
+
+	first, last := dependentLZ4FixtureChunks(t)
+	complete := makeLZ4FixtureDDS(t, 5, bytes.Join([][]byte{first, last}, nil), true)
+	detached := makeLZ4FixtureDDS(t, 3, last, true)
+
+	dec := NewDecoder()
+	if _, err := dec.Decode(bytes.NewReader(detached)); !errors.Is(err, ErrLZ4Decode) {
+		t.Fatalf("decode without dictionary = %v, want %v", err, ErrLZ4Decode)
+	}
+
+	if _, err := dec.Decode(bytes.NewReader(complete)); err != nil {
+		t.Fatalf("decode with dictionary: %v", err)
+	}
+
+	if _, err := dec.Decode(bytes.NewReader(detached)); !errors.Is(err, ErrLZ4Decode) {
+		t.Fatalf("decode after a different block = %v, want %v", err, ErrLZ4Decode)
+	}
+}
+
+// TestDependentLZ4FramingErrors checks chunk framing and size errors on a bounded independent fixture.
+func TestDependentLZ4FramingErrors(t *testing.T) {
+	t.Parallel()
+
+	first, last := dependentLZ4FixtureChunks(t)
+	chunks := bytes.Join([][]byte{first, last}, nil)
+
+	missingFinal := bytes.Clone(chunks)
+	missingFinal[len(first)+3] = 0
+	earlyFinal := bytes.Clone(chunks)
+	earlyFinal[3] = 0x80
+	badFlags := bytes.Clone(chunks)
+	badFlags[len(first)+3] |= 1
+
+	for _, tc := range []struct {
+		name string
+		data []byte
+		size int
+		want error
+	}{
+		{name: "missing-final", data: missingFinal, size: 20, want: ErrChunkStreamTruncated},
+		{name: "early-final", data: earlyFinal, size: 20, want: ErrDecodedSizeMismatch},
+		{name: "unknown-flags", data: badFlags, size: 20, want: ErrUnknownLZ4Flags},
+		{name: "partial-header", data: chunks[:len(first)+3], size: 20, want: ErrChunkStreamTruncated},
+		{name: "truncated-payload", data: chunks[:len(chunks)-1], size: 20, want: ErrInvalidChunkSize},
+		{name: "trailing-data", data: append(bytes.Clone(chunks), 0), size: 20, want: ErrBlockLengthMismatch},
+		{name: "wrong-output-size", data: chunks, size: 21, want: ErrDecodedSizeMismatch},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			_, err := decompressBlock(&Block{Magic: BlockMagicLZ4, Data: tc.data}, tc.size)
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("decode fixture = %v, want %v", err, tc.want)
+			}
+		})
+	}
+}
+
 // TestCompressInvalidOptions checks rejection of unsupported modes and out-of-range compression settings.
 func TestCompressInvalidOptions(t *testing.T) {
 	t.Parallel()
@@ -616,6 +770,42 @@ func TestWorkbenchCorpus(t *testing.T) {
 	}
 }
 
+// TestWorkbenchLosslessPixels compares Workbench's BGRA8 and LZ4-wrapped A8 samples with the source PNG.
+func TestWorkbenchLosslessPixels(t *testing.T) {
+	t.Parallel()
+
+	dir := filepath.Join("testdata", "corpus")
+	source := loadPNGNRGBA(t, filepath.Join(dir, "mip-grid-256.png"))
+
+	bgra, err := Read(filepath.Join(dir, "mip-grid-256.edds"))
+	if err != nil {
+		t.Fatalf("read BGRA8 fixture: %v", err)
+	}
+
+	alpha, err := Read(filepath.Join(dir, "mip-grid-256-Alpha.edds"))
+	if err != nil {
+		t.Fatalf("read A8 fixture: %v", err)
+	}
+
+	bounds := source.Bounds()
+	if bgra.Bounds() != bounds || alpha.Bounds() != bounds {
+		t.Fatalf("Workbench bounds = %v and %v, want %v", bgra.Bounds(), alpha.Bounds(), bounds)
+	}
+
+	for y := bounds.Min.Y; y < bounds.Max.Y; y++ {
+		for x := bounds.Min.X; x < bounds.Max.X; x++ {
+			want := source.NRGBAAt(x, y)
+			if got := color.NRGBAModel.Convert(bgra.At(x, y)); got != want {
+				t.Fatalf("BGRA8 pixel at (%d,%d) = %v, want %v", x, y, got, want)
+			}
+
+			if got := color.NRGBAModel.Convert(alpha.At(x, y)).(color.NRGBA).A; got != want.A {
+				t.Fatalf("A8 pixel at (%d,%d) = %d, want %d", x, y, got, want.A)
+			}
+		}
+	}
+}
+
 // TestDecodeRejectsUnsupportedDX10TextureTypes checks that DX10 arrays, cubemaps, and volumes are rejected.
 func TestDecodeRejectsUnsupportedDX10TextureTypes(t *testing.T) {
 	data, err := os.ReadFile(filepath.Join("testdata", "corpus", "mip-grid-256-ColorHQCompression.edds"))
@@ -916,4 +1106,72 @@ func TestWriteFileAtomic(t *testing.T) {
 	if len(tempFiles) != 0 {
 		t.Fatalf("temporary files remain: %v", tempFiles)
 	}
+}
+
+// dependentLZ4FixtureChunks encodes ABCDEFGH followed by ABCDEFG12345 without the EDDS writer.
+func dependentLZ4FixtureChunks(t *testing.T) (first, last []byte) {
+	t.Helper()
+
+	// The first block is literal-only. The second matches seven bytes at
+	// distance eight and ends with five literals.
+	return makeLZ4FixtureChunk(t, []byte("\x80ABCDEFGH"), 0),
+		makeLZ4FixtureChunk(t, []byte("\x03\x08\x00\x5012345"), 0x80)
+}
+
+// makeLZ4FixtureChunk frames one manually encoded LZ4 block with a size and flags.
+func makeLZ4FixtureChunk(t *testing.T, compressed []byte, flags byte) []byte {
+	t.Helper()
+
+	header := lz4FixtureSize(t, len(compressed)) | uint32(flags)<<24
+
+	return append(binary.LittleEndian.AppendUint32(nil, header), compressed...)
+}
+
+// makeLZ4FixtureDDS writes a one-row BGRA DDS fixture with current or legacy EDDS framing.
+func makeLZ4FixtureDDS(t *testing.T, width uint32, chunks []byte, table bool) []byte {
+	t.Helper()
+
+	// DDS file words, including the magic and the BGRA channel masks.
+	words := [32]uint32{
+		0:  0x20534444,
+		1:  124,
+		2:  0x100f,
+		3:  1, // height
+		4:  width,
+		5:  width * 4, // pitch
+		19: 32,        // pixel format size
+		20: 0x41,      // RGB and alpha
+		22: 32,        // bits per pixel
+		23: 0x00ff0000,
+		24: 0x0000ff00,
+		25: 0x000000ff,
+		26: 0xff000000,
+		27: 0x1000, // texture caps
+	}
+
+	data := make([]byte, 0, len(words)*4+12+len(chunks))
+	for _, word := range words {
+		data = binary.LittleEndian.AppendUint32(data, word)
+	}
+
+	if table {
+		data = append(data, "LZ4 "...)
+		data = binary.LittleEndian.AppendUint32(data, lz4FixtureSize(t, len(chunks)+4))
+		data = binary.LittleEndian.AppendUint32(data, width*4)
+	}
+
+	return append(data, chunks...)
+}
+
+// lz4FixtureSize bounds fixture lengths to the 24-bit chunk-size field.
+func lz4FixtureSize(t *testing.T, size int) uint32 {
+	t.Helper()
+
+	if size < 0 || size > 0xffffff {
+		t.Fatalf("fixture size %d does not fit in 24 bits", size)
+
+		return 0
+	}
+
+	return uint32(size)
 }
