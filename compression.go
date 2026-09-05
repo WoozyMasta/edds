@@ -7,6 +7,7 @@ package edds
 import (
 	"encoding/binary"
 	"fmt"
+	"math"
 
 	"github.com/pierrec/lz4/v4"
 )
@@ -36,7 +37,10 @@ type CompressionOptions struct {
 	Mode CompressionMode
 	// HCLevel tunes CompressionLZ4HC. 0 = library default, 1..9 = explicit level.
 	HCLevel int
-	// MinRatio is raw/stored threshold. 0 = default threshold.
+	// MinRatio is the minimum ratio of raw bytes to LZ4 bytes for each chunk
+	// and to stored bytes, including framing, for the entire block.
+	// Zero uses 1/0.85. Other values must be finite and positive.
+	// Values at or below one can allow LZ4 blocks that do not save space.
 	MinRatio float64
 	// ChunkSize controls LZ4 chunk size. 0 = EDDS default chunk size.
 	ChunkSize int
@@ -116,8 +120,11 @@ func normalizeCompressionOptions(opts CompressionOptions, compress bool) (normal
 		minRatio = 1.0 / 0.85
 	}
 
-	if minRatio <= 0 {
-		return normalizedCompressionOptions{}, fmt.Errorf("%w: MinRatio must be positive", ErrInvalidCompressionOptions)
+	if minRatio <= 0 || math.IsNaN(minRatio) || math.IsInf(minRatio, 0) {
+		return normalizedCompressionOptions{}, fmt.Errorf(
+			"%w: MinRatio must be finite and positive",
+			ErrInvalidCompressionOptions,
+		)
 	}
 
 	chunkSize := opts.ChunkSize

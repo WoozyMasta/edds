@@ -10,6 +10,7 @@ import (
 	"errors"
 	"image"
 	"image/color"
+	"math"
 	"os"
 	"path/filepath"
 	"testing"
@@ -21,6 +22,19 @@ import (
 type maxReadRequestReader struct {
 	r   *bytes.Reader // source bytes
 	max int           // maximum number of bytes requested in a single Read call
+}
+
+// boundsCountingImage records access to image geometry during option validation.
+type boundsCountingImage struct {
+	image.Image     // supplies the pixels if the encoder reaches image processing
+	boundsCalls int // number of geometry requests
+}
+
+// Bounds records an access and forwards it to the underlying image.
+func (img *boundsCountingImage) Bounds() image.Rectangle {
+	img.boundsCalls++
+
+	return img.Image.Bounds()
 }
 
 // Read rejects oversized requests before consuming any bytes.
@@ -235,6 +249,9 @@ func TestCompressInvalidOptions(t *testing.T) {
 		{Mode: CompressionLZ4, HCLevel: 1},
 		{Mode: CompressionLZ4HC, HCLevel: 10},
 		{Mode: CompressionLZ4, MinRatio: -1},
+		{Mode: CompressionLZ4, MinRatio: math.NaN()},
+		{Mode: CompressionLZ4, MinRatio: math.Inf(1)},
+		{Mode: CompressionNone, MinRatio: math.Inf(-1)},
 		{Mode: CompressionLZ4, ChunkSize: ChunkSize + 1},
 	}
 
@@ -243,6 +260,206 @@ func TestCompressInvalidOptions(t *testing.T) {
 		if !errors.Is(err, ErrInvalidCompressionOptions) {
 			t.Fatalf("expected ErrInvalidCompressionOptions for %+v, got %v", compressionOpts, err)
 		}
+	}
+}
+
+// TestCompressionRatioOptions checks that the default and finite positive thresholds are preserved.
+func TestCompressionRatioOptions(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		ratio float64
+		want  float64
+	}{
+		{ratio: 0, want: 1.0 / 0.85},
+		{ratio: math.SmallestNonzeroFloat64, want: math.SmallestNonzeroFloat64},
+		{ratio: 0.5, want: 0.5},
+		{ratio: 1, want: 1},
+		{ratio: math.MaxFloat64, want: math.MaxFloat64},
+	} {
+		options, err := normalizeCompressionOptions(CompressionOptions{
+			Mode:     CompressionLZ4,
+			MinRatio: tc.ratio,
+		}, false)
+		if err != nil {
+			t.Fatalf("normalize ratio %g: %v", tc.ratio, err)
+		}
+
+		if options.minRatio != tc.want {
+			t.Errorf("normalized ratio %g = %g, want %g", tc.ratio, options.minRatio, tc.want)
+		}
+	}
+}
+
+// TestInvalidWriteOptionsAreRejectedBeforeIO checks that invalid options leave input and output untouched.
+func TestInvalidWriteOptionsAreRejectedBeforeIO(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name string
+		opts WriteOptions
+		want error
+	}{
+		{
+			name: "unknown-mode",
+			opts: WriteOptions{Compression: CompressionOptions{Mode: CompressionMode(999)}},
+			want: ErrInvalidCompressionOptions,
+		},
+		{
+			name: "nan-ratio",
+			opts: WriteOptions{Compression: CompressionOptions{Mode: CompressionLZ4, MinRatio: math.NaN()}},
+			want: ErrInvalidCompressionOptions,
+		},
+		{
+			name: "infinite-ratio",
+			opts: WriteOptions{Compression: CompressionOptions{Mode: CompressionLZ4, MinRatio: math.Inf(1)}},
+			want: ErrInvalidCompressionOptions,
+		},
+		{
+			name: "invalid-hc-level",
+			opts: WriteOptions{Compression: CompressionOptions{Mode: CompressionLZ4HC, HCLevel: 10}},
+			want: ErrInvalidCompressionOptions,
+		},
+		{
+			name: "oversized-chunk",
+			opts: WriteOptions{Compression: CompressionOptions{Mode: CompressionLZ4, ChunkSize: ChunkSize + 1}},
+			want: ErrInvalidCompressionOptions,
+		},
+		{
+			name: "unknown-swizzle",
+			opts: WriteOptions{SwizzleProfile: SwizzleProfile(255)},
+			want: ErrInvalidSwizzleProfile,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			original := []byte("existing destination")
+			path := filepath.Join(t.TempDir(), "output.edds")
+
+			if err := os.WriteFile(path, original, 0o600); err != nil {
+				t.Fatalf("create destination: %v", err)
+			}
+
+			img := &boundsCountingImage{Image: image.NewNRGBA(image.Rect(0, 0, 32, 16))}
+			encoder := NewEncoder()
+
+			var stream bytes.Buffer
+
+			for _, api := range []struct {
+				name  string
+				write func() error
+			}{
+				{name: "file", write: func() error { return WriteWithOptions(img, path, &tc.opts) }},
+				{name: "stream", write: func() error { return EncodeWithOptions(&stream, img, &tc.opts) }},
+				{name: "reusable", write: func() error { return encoder.EncodeWithOptions(&stream, img, &tc.opts) }},
+			} {
+				img.boundsCalls = 0
+
+				if err := api.write(); !errors.Is(err, tc.want) {
+					t.Errorf("%s returned %v, want %v", api.name, err, tc.want)
+				}
+
+				if img.boundsCalls != 0 {
+					t.Errorf("%s accessed image geometry %d times", api.name, img.boundsCalls)
+				}
+			}
+
+			if stream.Len() != 0 {
+				t.Errorf("invalid options wrote %d bytes to the stream", stream.Len())
+			}
+
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatalf("read destination: %v", err)
+			}
+
+			if !bytes.Equal(data, original) {
+				t.Error("invalid options replaced the existing destination")
+			}
+		})
+	}
+}
+
+// TestWriteCompressionOptionCompatibility checks that public defaults and valid options keep their block modes.
+func TestWriteCompressionOptionCompatibility(t *testing.T) {
+	t.Parallel()
+
+	img := image.NewNRGBA(image.Rect(0, 0, 32, 16))
+
+	for _, tc := range []struct {
+		name string
+		opts *WriteOptions
+		want string
+	}{
+		{
+			name: "nil-options",
+			want: BlockMagicLZ4,
+		},
+		{
+			name: "zero-options",
+			opts: &WriteOptions{},
+			want: BlockMagicCOPY,
+		},
+		{
+			name: "legacy-compress",
+			opts: &WriteOptions{Compress: true},
+			want: BlockMagicLZ4,
+		},
+		{
+			name: "explicit-copy-overrides-legacy",
+			opts: &WriteOptions{Compress: true, Compression: CompressionOptions{Mode: CompressionNone}},
+			want: BlockMagicCOPY,
+		},
+		{
+			name: "explicit-lz4-overrides-legacy",
+			opts: &WriteOptions{Compression: CompressionOptions{Mode: CompressionLZ4, ChunkSize: ChunkSize}},
+			want: BlockMagicLZ4,
+		},
+		{
+			name: "minimum-chunk",
+			opts: &WriteOptions{Compression: CompressionOptions{Mode: CompressionLZ4, ChunkSize: 1}},
+			want: BlockMagicCOPY,
+		},
+		{
+			name: "minimum-hc-level",
+			opts: &WriteOptions{Compression: CompressionOptions{Mode: CompressionLZ4HC, HCLevel: 1, MinRatio: 0.5}},
+			want: BlockMagicLZ4,
+		},
+		{
+			name: "maximum-hc-level",
+			opts: &WriteOptions{Compression: CompressionOptions{Mode: CompressionLZ4HC, HCLevel: 9, MinRatio: 1}},
+			want: BlockMagicLZ4,
+		},
+		{
+			name: "largest-finite-ratio",
+			opts: &WriteOptions{Compression: CompressionOptions{Mode: CompressionLZ4, MinRatio: math.MaxFloat64}},
+			want: BlockMagicCOPY,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			var stream bytes.Buffer
+
+			if err := EncodeWithOptions(&stream, img, tc.opts); err != nil {
+				t.Fatalf("encode: %v", err)
+			}
+
+			header, _, err := readEDDSHeaders(&stream)
+			if err != nil {
+				t.Fatalf("read encoded header: %v", err)
+			}
+
+			table, err := readBlockTable(&stream, header.MipMapCount)
+			if err != nil {
+				t.Fatalf("read encoded block table: %v", err)
+			}
+
+			if len(table) == 0 || table[len(table)-1].Magic != tc.want {
+				t.Fatalf("largest mip should use %q, got table %+v", tc.want, table)
+			}
+		})
 	}
 }
 

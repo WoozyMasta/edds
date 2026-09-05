@@ -304,6 +304,11 @@ func writeWithOptions(
 		return err
 	}
 
+	compression, err := normalizeCompressionOptions(cfg.Compression, cfg.Compress)
+	if err != nil {
+		return err
+	}
+
 	bounds := img.Bounds()
 	width := bounds.Dx()
 	height := bounds.Dy()
@@ -343,11 +348,6 @@ func writeWithOptions(
 		payloads[i] = data
 	}
 
-	compression, err := normalizeCompressionOptions(cfg.Compression, cfg.Compress)
-	if err != nil {
-		return err
-	}
-
 	return writeFromBlocks(path, cfg.Format, width, height, payloads, compression)
 }
 
@@ -359,6 +359,11 @@ func (e *Encoder) writeWithOptions(
 ) error {
 	cfg := normalizeWriteOptions(opts)
 	if err := validateSwizzleProfile(cfg.SwizzleProfile); err != nil {
+		return err
+	}
+
+	compression, err := normalizeCompressionOptions(cfg.Compression, cfg.Compress)
+	if err != nil {
 		return err
 	}
 
@@ -407,11 +412,6 @@ func (e *Encoder) writeWithOptions(
 		}
 
 		payloads[i] = data
-	}
-
-	compression, err := normalizeCompressionOptions(cfg.Compression, cfg.Compress)
-	if err != nil {
-		return err
 	}
 
 	return e.writeFromBlocks(w, cfg.Format, width, height, payloads, compression)
