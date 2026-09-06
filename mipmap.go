@@ -4,9 +4,13 @@
 
 package edds
 
+import "math/bits"
+
 // calculateMipMapCount calculates the number of mipmap levels for a given width and height.
 func calculateMipMapCount(width, height int) (int, error) {
-	count := 1
+	if width <= 0 || height <= 0 {
+		return 0, ErrSizeOverflow
+	}
 
 	w, err := u32FromInt(width)
 	if err != nil {
@@ -18,19 +22,7 @@ func calculateMipMapCount(width, height int) (int, error) {
 		return 0, err
 	}
 
-	for w > 1 || h > 1 {
-		count++
-
-		if w > 1 {
-			w /= 2
-		}
-
-		if h > 1 {
-			h /= 2
-		}
-	}
-
-	return count, nil
+	return bits.Len32(max(w, h)), nil
 }
 
 // mipDimension calculates the dimension of a mipmap level.

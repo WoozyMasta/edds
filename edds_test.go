@@ -899,11 +899,12 @@ func TestExpectedDataLengthTable(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
-		name   string
-		format bcn.Format
-		w      int
-		h      int
-		want   int
+		name    string
+		wantErr error
+		format  bcn.Format
+		w       int
+		h       int
+		want    int
 	}{
 		{name: "dxt1-4x4", format: bcn.FormatDXT1, w: 4, h: 4, want: 8},
 		{name: "dxt1-5x7", format: bcn.FormatDXT1, w: 5, h: 7, want: 32},
@@ -916,16 +917,19 @@ func TestExpectedDataLengthTable(t *testing.T) {
 		{name: "a8-5x7", format: bcn.FormatA8, w: 5, h: 7, want: 35},
 		{name: "rg8-5x7", format: bcn.FormatRG8, w: 5, h: 7, want: 70},
 		{name: "rgba4444-5x7", format: bcn.FormatRGBA4444, w: 5, h: 7, want: 70},
-		{name: "unknown", format: bcn.FormatUnknown, w: 4, h: 4, want: -1},
+		{name: "unknown", format: bcn.FormatUnknown, w: 4, h: 4, wantErr: ErrInvalidFormat},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			got := expectedDataLength(tc.format, tc.w, tc.h)
-			if got != tc.want {
-				t.Fatalf("expectedDataLength(%v,%d,%d) = %d, want %d", tc.format, tc.w, tc.h, got, tc.want)
+			got, err := expectedDataLengthChecked(tc.format, tc.w, tc.h)
+			if got != tc.want || !errors.Is(err, tc.wantErr) {
+				t.Fatalf(
+					"expectedDataLengthChecked(%v,%d,%d) = %d, %v; want %d, %v",
+					tc.format, tc.w, tc.h, got, err, tc.want, tc.wantErr,
+				)
 			}
 		})
 	}

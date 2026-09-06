@@ -161,16 +161,6 @@ func intToFourCC(value uint32) string {
 	})
 }
 
-// expectedDataLength calculates the expected data length for a given format and dimensions.
-func expectedDataLength(format bcn.Format, width, height int) int {
-	length, err := expectedDataLengthChecked(format, width, height)
-	if err != nil {
-		return -1
-	}
-
-	return length
-}
-
 // expectedDataLengthChecked calculates the expected data length without integer overflow.
 func expectedDataLengthChecked(format bcn.Format, width, height int) (int, error) {
 	if width <= 0 || height <= 0 {
@@ -239,6 +229,11 @@ func enfusionReserved1() [11]uint32 {
 
 // makeDDSHeader creates a DDS header for a given format and dimensions.
 func makeDDSHeader(width, height, mipMapCount uint32, format bcn.Format) (*bcn.DDSHeader, error) {
+	pixelFormat, err := writeDDSPixelFormat(format)
+	if err != nil {
+		return nil, err
+	}
+
 	// Set only the caps/flags used by Enfusion readers; extra DDS fields stay zeroed.
 	flags := uint32(bcn.DDSFlagCaps | bcn.DDSFlagHeight | bcn.DDSFlagWidth | bcn.DDSFlagPixelFormat)
 	caps := uint32(bcn.DDSCapsTexture)
@@ -248,68 +243,68 @@ func makeDDSHeader(width, height, mipMapCount uint32, format bcn.Format) (*bcn.D
 		caps |= bcn.DDSCapsComplex | bcn.DDSCapsMipmap
 	}
 
-	hdr := &bcn.DDSHeader{
-		Size:        bcn.DDSHeaderSize,
-		Flags:       flags,
-		Height:      height,
-		Width:       width,
-		Depth:       1,
-		MipMapCount: mipMapCount,
-		Reserved1:   enfusionReserved1(),
-		Caps:        caps,
+	var pitch uint32
+
+	if pixelFormat.Flags == bcn.DDSPFFourCC {
+		flags |= bcn.DDSFlagLinearSize
+	} else {
+		flags |= bcn.DDSFlagPitch
+		pitch = width * 4
 	}
-	hdr.PixelFormat.Size = bcn.DDSPixelFormatSize
+
+	return &bcn.DDSHeader{
+		Size:              bcn.DDSHeaderSize,
+		Flags:             flags,
+		Height:            height,
+		Width:             width,
+		PitchOrLinearSize: pitch,
+		Depth:             1,
+		MipMapCount:       mipMapCount,
+		Reserved1:         enfusionReserved1(),
+		PixelFormat:       pixelFormat,
+		Caps:              caps,
+	}, nil
+}
+
+// writeDDSPixelFormat defines the legacy DDS formats supported for EDDS output.
+func writeDDSPixelFormat(format bcn.Format) (bcn.DDSPixelFormat, error) {
+	pixelFormat := bcn.DDSPixelFormat{
+		Size:  bcn.DDSPixelFormatSize,
+		Flags: bcn.DDSPFFourCC,
+	}
 
 	// Keep legacy FourCC headers for BCn formats; EDDS does not need DX10 headers here.
 	switch format {
 	case bcn.FormatDXT1:
-		hdr.Flags |= bcn.DDSFlagLinearSize
-		hdr.PixelFormat.Flags = bcn.DDSPFFourCC
-		hdr.PixelFormat.FourCC = makeFourCC('D', 'X', 'T', '1')
+		pixelFormat.FourCC = makeFourCC('D', 'X', 'T', '1')
 
 	case bcn.FormatDXT3:
-		hdr.Flags |= bcn.DDSFlagLinearSize
-		hdr.PixelFormat.Flags = bcn.DDSPFFourCC
-		hdr.PixelFormat.FourCC = makeFourCC('D', 'X', 'T', '3')
+		pixelFormat.FourCC = makeFourCC('D', 'X', 'T', '3')
 
 	case bcn.FormatDXT5:
-		hdr.Flags |= bcn.DDSFlagLinearSize
-		hdr.PixelFormat.Flags = bcn.DDSPFFourCC
-		hdr.PixelFormat.FourCC = makeFourCC('D', 'X', 'T', '5')
+		pixelFormat.FourCC = makeFourCC('D', 'X', 'T', '5')
 
 	case bcn.FormatBC4:
-		hdr.Flags |= bcn.DDSFlagLinearSize
-		hdr.PixelFormat.Flags = bcn.DDSPFFourCC
-		hdr.PixelFormat.FourCC = makeFourCC('A', 'T', 'I', '1')
+		pixelFormat.FourCC = makeFourCC('A', 'T', 'I', '1')
 
 	case bcn.FormatBC5:
-		hdr.Flags |= bcn.DDSFlagLinearSize
-		hdr.PixelFormat.Flags = bcn.DDSPFFourCC
-		hdr.PixelFormat.FourCC = makeFourCC('A', 'T', 'I', '2')
+		pixelFormat.FourCC = makeFourCC('A', 'T', 'I', '2')
 
-	case bcn.FormatRGBA8:
-		hdr.Flags |= bcn.DDSFlagPitch
-		hdr.PixelFormat.Flags = bcn.DDSPFRGB | bcn.DDSPFAlphaPixels
-		hdr.PixelFormat.RGBBitCount = 32
-		hdr.PixelFormat.RBitMask = 0x000000ff
-		hdr.PixelFormat.GBitMask = 0x0000ff00
-		hdr.PixelFormat.BBitMask = 0x00ff0000
-		hdr.PixelFormat.ABitMask = 0xff000000
-		hdr.PitchOrLinearSize = width * 4
+	case bcn.FormatRGBA8, bcn.FormatBGRA8:
+		pixelFormat.Flags = bcn.DDSPFRGB | bcn.DDSPFAlphaPixels
+		pixelFormat.RGBBitCount = 32
+		pixelFormat.RBitMask = 0x000000ff
+		pixelFormat.GBitMask = 0x0000ff00
+		pixelFormat.BBitMask = 0x00ff0000
+		pixelFormat.ABitMask = 0xff000000
 
-	case bcn.FormatBGRA8:
-		hdr.Flags |= bcn.DDSFlagPitch
-		hdr.PixelFormat.Flags = bcn.DDSPFRGB | bcn.DDSPFAlphaPixels
-		hdr.PixelFormat.RGBBitCount = 32
-		hdr.PixelFormat.RBitMask = 0x00ff0000
-		hdr.PixelFormat.GBitMask = 0x0000ff00
-		hdr.PixelFormat.BBitMask = 0x000000ff
-		hdr.PixelFormat.ABitMask = 0xff000000
-		hdr.PitchOrLinearSize = width * 4
+		if format == bcn.FormatBGRA8 {
+			pixelFormat.RBitMask, pixelFormat.BBitMask = pixelFormat.BBitMask, pixelFormat.RBitMask
+		}
 
 	default:
-		return nil, ErrInvalidFormat
+		return bcn.DDSPixelFormat{}, ErrInvalidFormat
 	}
 
-	return hdr, nil
+	return pixelFormat, nil
 }

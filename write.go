@@ -22,7 +22,7 @@ type WriteOptions struct {
 	Compression CompressionOptions
 	// Format selects output texture format.
 	Format bcn.Format
-	// MaxMipMaps limits written mipmaps (0 = full chain).
+	// MaxMipMaps limits written mipmaps. Values at or below zero write the full chain.
 	MaxMipMaps int
 	// SwizzleProfile transforms channels before encoding. Zero leaves channels unchanged.
 	// The profile is not stored in EDDS metadata and is not applied while reading.
@@ -309,21 +309,9 @@ func writeWithOptions(
 		return err
 	}
 
-	bounds := img.Bounds()
-	width := bounds.Dx()
-	height := bounds.Dy()
-
-	mipMapCount, err := calculateMipMapCount(width, height)
+	width, height, mipMapCount, err := validateImageWrite(img, cfg.Format, cfg.MaxMipMaps)
 	if err != nil {
 		return err
-	}
-
-	if cfg.MaxMipMaps > 0 && cfg.MaxMipMaps < mipMapCount {
-		mipMapCount = cfg.MaxMipMaps
-	}
-
-	if mipMapCount < 1 {
-		mipMapCount = 1
 	}
 
 	mips := bcn.GenerateMipmapsN(img, mipMapCount, false)
@@ -367,21 +355,9 @@ func (e *Encoder) writeWithOptions(
 		return err
 	}
 
-	bounds := img.Bounds()
-	width := bounds.Dx()
-	height := bounds.Dy()
-
-	mipMapCount, err := calculateMipMapCount(width, height)
+	width, height, mipMapCount, err := validateImageWrite(img, cfg.Format, cfg.MaxMipMaps)
 	if err != nil {
 		return err
-	}
-
-	if cfg.MaxMipMaps > 0 && cfg.MaxMipMaps < mipMapCount {
-		mipMapCount = cfg.MaxMipMaps
-	}
-
-	if mipMapCount < 1 {
-		mipMapCount = 1
 	}
 
 	// BCn owns mip generation; using the Into variant lets batch encoders retain buffers.
@@ -425,32 +401,7 @@ func writeFromBlocks(
 	mipmaps [][]byte,
 	compression normalizedCompressionOptions,
 ) error {
-	if len(mipmaps) == 0 {
-		return ErrEmptyMipmaps
-	}
-
-	if format == bcn.FormatUnknown {
-		return ErrInvalidFormat
-	}
-
-	// convert dimensions to uint32
-	w32, err := u32FromInt(width)
-	if err != nil {
-		return err
-	}
-
-	h32, err := u32FromInt(height)
-	if err != nil {
-		return err
-	}
-
-	mip32, err := u32FromInt(len(mipmaps))
-	if err != nil {
-		return err
-	}
-
-	// create DDS header
-	header, err := makeDDSHeader(w32, h32, mip32, format)
+	header, err := prepareWriteMipmaps(format, width, height, mipmaps)
 	if err != nil {
 		return err
 	}
@@ -458,18 +409,6 @@ func writeFromBlocks(
 	// Build all block descriptors before opening the output file because the table precedes payload data.
 	blocks := make([]*Block, len(mipmaps))
 	for i, mip := range mipmaps {
-		mipW := mipDimension(width, i)
-		mipH := mipDimension(height, i)
-		expected := expectedDataLength(format, mipW, mipH)
-
-		if expected <= 0 {
-			return ErrInvalidFormat
-		}
-
-		if len(mip) != expected {
-			return fmt.Errorf("%w: mipmap %d: expected %d, got %d", ErrMipmapSizeMismatch, i, expected, len(mip))
-		}
-
 		if compression.mode != CompressionNone {
 			block, err := compressBlockWithOptions(mip, compression)
 			if err != nil {
@@ -527,30 +466,7 @@ func (e *Encoder) writeFromBlocks(
 	mipmaps [][]byte,
 	compression normalizedCompressionOptions,
 ) error {
-	if len(mipmaps) == 0 {
-		return ErrEmptyMipmaps
-	}
-
-	if format == bcn.FormatUnknown {
-		return ErrInvalidFormat
-	}
-
-	w32, err := u32FromInt(width)
-	if err != nil {
-		return err
-	}
-
-	h32, err := u32FromInt(height)
-	if err != nil {
-		return err
-	}
-
-	mip32, err := u32FromInt(len(mipmaps))
-	if err != nil {
-		return err
-	}
-
-	header, err := makeDDSHeader(w32, h32, mip32, format)
+	header, err := prepareWriteMipmaps(format, width, height, mipmaps)
 	if err != nil {
 		return err
 	}
@@ -561,18 +477,6 @@ func (e *Encoder) writeFromBlocks(
 	blocks := e.blocks[:len(mipmaps)]
 
 	for i, mip := range mipmaps {
-		mipW := mipDimension(width, i)
-		mipH := mipDimension(height, i)
-		expected := expectedDataLength(format, mipW, mipH)
-
-		if expected <= 0 {
-			return ErrInvalidFormat
-		}
-
-		if len(mip) != expected {
-			return fmt.Errorf("%w: mipmap %d: expected %d, got %d", ErrMipmapSizeMismatch, i, expected, len(mip))
-		}
-
 		if compression.mode != CompressionNone {
 			block, payload, err := e.compressor.compressBlock(e.blockPayloads[i], mip, compression)
 			if err != nil {
@@ -619,6 +523,109 @@ func (e *Encoder) writeFromBlocks(
 	}
 
 	return nil
+}
+
+// validateImageWrite checks image geometry and format before BCn allocates pixels or encodes mipmaps.
+func validateImageWrite(img image.Image, format bcn.Format, maxMipMaps int) (width, height, mipCount int, err error) {
+	if _, err := writeDDSPixelFormat(format); err != nil {
+		return 0, 0, 0, err
+	}
+
+	bounds := img.Bounds()
+	// A negative origin can make Max-Min overflow even when the bounds are ordered.
+	if bounds.Empty() ||
+		(bounds.Min.X < 0 && bounds.Max.X > maxInt+bounds.Min.X) ||
+		(bounds.Min.Y < 0 && bounds.Max.Y > maxInt+bounds.Min.Y) {
+		return 0, 0, 0, fmt.Errorf("%w: image bounds %v", ErrSizeOverflow, bounds)
+	}
+
+	width, height = bounds.Dx(), bounds.Dy()
+
+	mipCount, err = calculateMipMapCount(width, height)
+	if err != nil {
+		return 0, 0, 0, err
+	}
+
+	// BCn prepares all formats in a tightly packed four-byte NRGBA buffer.
+	if _, err := expectedDataLengthChecked(bcn.FormatBGRA8, width, height); err != nil {
+		return 0, 0, 0, fmt.Errorf("source pixels: %w", err)
+	}
+
+	// The largest level bounds the payload sizes of all subsequent levels.
+	if _, err := expectedWriteMipSize(format, width, height); err != nil {
+		return 0, 0, 0, fmt.Errorf("mipmap 0: %w", err)
+	}
+
+	if maxMipMaps > 0 {
+		mipCount = min(mipCount, maxMipMaps)
+	}
+
+	return width, height, mipCount, nil
+}
+
+// prepareWriteMipmaps validates the whole pre-encoded chain before allocating or compressing blocks.
+func prepareWriteMipmaps(format bcn.Format, width, height int, mipmaps [][]byte) (*bcn.DDSHeader, error) {
+	if len(mipmaps) == 0 {
+		return nil, ErrEmptyMipmaps
+	}
+
+	if _, err := writeDDSPixelFormat(format); err != nil {
+		return nil, err
+	}
+
+	maxMipMaps, err := calculateMipMapCount(width, height)
+	if err != nil {
+		return nil, err
+	}
+
+	if len(mipmaps) > maxMipMaps {
+		return nil, fmt.Errorf(
+			"%w: %dx%d supports at most %d mipmaps, got %d",
+			ErrMipmapSizeMismatch, width, height, maxMipMaps, len(mipmaps),
+		)
+	}
+
+	for i, mip := range mipmaps {
+		expected, err := expectedWriteMipSize(format, mipDimension(width, i), mipDimension(height, i))
+		if err != nil {
+			return nil, fmt.Errorf("mipmap %d: %w", i, err)
+		}
+
+		if len(mip) != expected {
+			return nil, fmt.Errorf("%w: mipmap %d: expected %d, got %d", ErrMipmapSizeMismatch, i, expected, len(mip))
+		}
+	}
+
+	w32, err := u32FromInt(width)
+	if err != nil {
+		return nil, err
+	}
+
+	h32, err := u32FromInt(height)
+	if err != nil {
+		return nil, err
+	}
+
+	mip32, err := u32FromInt(len(mipmaps))
+	if err != nil {
+		return nil, err
+	}
+
+	return makeDDSHeader(w32, h32, mip32, format)
+}
+
+// expectedWriteMipSize bounds raw mip bytes so that a COPY fallback fits in the EDDS table.
+func expectedWriteMipSize(format bcn.Format, width, height int) (int, error) {
+	size, err := expectedDataLengthChecked(format, width, height)
+	if err != nil {
+		return 0, err
+	}
+
+	if size > maxInt32 {
+		return 0, fmt.Errorf("%w: %d bytes exceeds EDDS block capacity", ErrSizeOverflow, size)
+	}
+
+	return size, nil
 }
 
 // ensurePayloadSlots returns slots resized to n,
