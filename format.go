@@ -4,7 +4,11 @@
 
 package edds
 
-import "github.com/woozymasta/bcn"
+import (
+	"fmt"
+
+	"github.com/woozymasta/bcn"
+)
 
 // detectFormat detects the format of a DDS/EDDS file.
 func detectFormat(header *bcn.DDSHeader, dx10 *bcn.DDSHeaderDX10) bcn.Format {
@@ -249,7 +253,11 @@ func makeDDSHeader(width, height, mipMapCount uint32, format bcn.Format) (*bcn.D
 		flags |= bcn.DDSFlagLinearSize
 	} else {
 		flags |= bcn.DDSFlagPitch
-		pitch = width * 4
+
+		pitch, err = u32FromUint64(uint64(width) * 4)
+		if err != nil {
+			return nil, fmt.Errorf("DDS row pitch for width %d: %w", width, err)
+		}
 	}
 
 	return &bcn.DDSHeader{

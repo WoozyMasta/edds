@@ -621,8 +621,8 @@ func expectedWriteMipSize(format bcn.Format, width, height int) (int, error) {
 		return 0, err
 	}
 
-	if size > maxInt32 {
-		return 0, fmt.Errorf("%w: %d bytes exceeds EDDS block capacity", ErrSizeOverflow, size)
+	if _, err := i32FromInt(size); err != nil {
+		return 0, fmt.Errorf("%w: %d bytes exceeds EDDS block capacity", err, size)
 	}
 
 	return size, nil

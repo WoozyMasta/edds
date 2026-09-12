@@ -26,10 +26,18 @@ func i32FromInt(n int) (int32, error) {
 
 // u32FromInt converts an int to a uint32.
 func u32FromInt(n int) (uint32, error) {
-	if n < 0 || uint64(n) > maxUint32 {
+	if n < 0 {
 		return 0, ErrSizeOverflow
 	}
 
-	// #nosec G115 -- bounds checked above.
+	return u32FromUint64(uint64(n))
+}
+
+// u32FromUint64 checks a wide size before narrowing it to a DDS header field.
+func u32FromUint64(n uint64) (uint32, error) {
+	if n > maxUint32 {
+		return 0, ErrSizeOverflow
+	}
+
 	return uint32(n), nil
 }

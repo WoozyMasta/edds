@@ -233,6 +233,115 @@ func TestWriteBlockGeometryPreflight(t *testing.T) {
 	}
 }
 
+// TestDDSHeaderPitchBounds checks the unsigned pitch limit independently of EDDS block capacity.
+func TestDDSHeaderPitchBounds(t *testing.T) {
+	t.Parallel()
+
+	const largestPitchWidth = uint32(maxUint32 / 4)
+
+	for _, tc := range []struct {
+		name    string
+		wantErr error
+		format  bcn.Format
+		width   uint32
+		pitch   uint32
+		flag    uint32
+	}{
+		{
+			name:   "bgra8-npot",
+			format: bcn.FormatBGRA8,
+			width:  5,
+			pitch:  20,
+			flag:   bcn.DDSFlagPitch,
+		},
+		{
+			name:   "rgba8-npot",
+			format: bcn.FormatRGBA8,
+			width:  5,
+			pitch:  20,
+			flag:   bcn.DDSFlagPitch,
+		},
+		{
+			name:   "largest-pitch",
+			format: bcn.FormatBGRA8,
+			width:  largestPitchWidth,
+			pitch:  0xfffffffc,
+			flag:   bcn.DDSFlagPitch,
+		},
+		{
+			name:    "pitch-overflow",
+			format:  bcn.FormatRGBA8,
+			width:   largestPitchWidth + 1,
+			wantErr: ErrSizeOverflow,
+		},
+		{
+			name:   "bc3-linear-size",
+			format: bcn.FormatDXT5,
+			width:  5,
+			flag:   bcn.DDSFlagLinearSize,
+		},
+		{
+			name:    "unsupported-format",
+			format:  bcn.FormatBC7,
+			width:   largestPitchWidth + 1,
+			wantErr: ErrInvalidFormat,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			header, err := makeDDSHeader(tc.width, 3, 1, tc.format)
+			if !errors.Is(err, tc.wantErr) {
+				t.Fatalf("make DDS header = %v, want %v", err, tc.wantErr)
+			}
+
+			if err != nil {
+				return
+			}
+
+			storageFlags := header.Flags & (bcn.DDSFlagPitch | bcn.DDSFlagLinearSize)
+			if header.PitchOrLinearSize != tc.pitch || storageFlags != tc.flag {
+				t.Fatalf("pitch/linear size and flags = %d, %#x, want %d, %#x",
+					header.PitchOrLinearSize, storageFlags, tc.pitch, tc.flag)
+			}
+		})
+	}
+}
+
+// TestWriteMipSizeBounds checks native and signed payload limits without allocating mip data.
+func TestWriteMipSizeBounds(t *testing.T) {
+	t.Parallel()
+
+	const (
+		packedWidth = maxInt32 / 4
+		bc1Width    = (maxInt32 / 8) * 4
+	)
+
+	for _, tc := range []struct {
+		name          string
+		wantErr       error
+		format        bcn.Format
+		width, height int
+		want          int
+	}{
+		{name: "packed-fits", format: bcn.FormatBGRA8, width: packedWidth, height: 1, want: 0x7ffffffc},
+		{name: "packed-overflow", format: bcn.FormatBGRA8, width: packedWidth + 1, height: 1, wantErr: ErrSizeOverflow},
+		{name: "bc1-fits", format: bcn.FormatDXT1, width: bc1Width, height: 4, want: 0x7ffffff8},
+		{name: "bc1-overflow", format: bcn.FormatDXT1, width: bc1Width + 1, height: 4, wantErr: ErrSizeOverflow},
+		{name: "native-overflow", format: bcn.FormatR8, width: maxInt, height: 2, wantErr: ErrSizeOverflow},
+		{name: "unsupported-format", format: bcn.FormatUnknown, width: 1, height: 1, wantErr: ErrInvalidFormat},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			got, err := expectedWriteMipSize(tc.format, tc.width, tc.height)
+			if got != tc.want || !errors.Is(err, tc.wantErr) {
+				t.Fatalf("expected mip size = %d, %v, want %d, %v", got, err, tc.want, tc.wantErr)
+			}
+		})
+	}
+}
+
 // TestWriteMipGeometry checks file and stream output for valid full and partial chains.
 func TestWriteMipGeometry(t *testing.T) {
 	t.Parallel()
