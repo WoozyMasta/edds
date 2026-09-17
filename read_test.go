@@ -10,6 +10,7 @@ import (
 	"errors"
 	"image"
 	"image/color"
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
@@ -24,6 +25,32 @@ const (
 	// readFixtureCOPY is a single-entry EDDS COPY table followed by its pixel.
 	readFixtureCOPY = "COPY\x04\x00\x00\x00" + readFixturePixel
 )
+
+// guardedBlockTableReader records read and skip attempts beyond a header-only fixture.
+type guardedBlockTableReader struct {
+	*bytes.Reader       // DDS header and block table
+	tableEnd      int64 // offset of the first body after both entries
+	bodyReads     int   // reads attempted at or beyond tableEnd
+	bodySeeks     int   // relative seeks used to skip a mip body
+}
+
+// Read reads the fixture and counts attempts to read past its end.
+func (r *guardedBlockTableReader) Read(p []byte) (int, error) {
+	if r.Size()-int64(r.Len()) >= r.tableEnd && len(p) > 0 {
+		r.bodyReads++
+	}
+
+	return r.Reader.Read(p)
+}
+
+// Seek permits table lookahead and records seeks used for body skips.
+func (r *guardedBlockTableReader) Seek(offset int64, whence int) (int64, error) {
+	if whence == io.SeekCurrent && offset != 0 {
+		r.bodySeeks++
+	}
+
+	return r.Reader.Seek(offset, whence)
+}
 
 // TestReadRejectsInvalidTextureHeader checks geometry, legacy caps, and DX10 resource constraints.
 func TestReadRejectsInvalidTextureHeader(t *testing.T) {
@@ -162,6 +189,117 @@ func TestReadSizeLimitBeforeTable(t *testing.T) {
 		if _, err := reader.decode(); !errors.Is(err, ErrReadLimitExceeded) {
 			t.Errorf("%s decode = %v, want %v", reader.name, err, ErrReadLimitExceeded)
 		}
+	}
+}
+
+// TestReadBlockTablePreflight rejects invalid entries before accessing any mip body.
+func TestReadBlockTablePreflight(t *testing.T) {
+	t.Parallel()
+
+	const (
+		smallCOPY = "COPY\x40\x00\x00\x00"
+		largeCOPY = "COPY\x00\x01\x00\x00"
+	)
+
+	for _, tc := range []struct {
+		name  string
+		table string
+		opts  *ReadOptions
+		want  error
+		cause error
+	}{
+		{
+			name:  "small-copy",
+			table: "COPY\x3f\x00\x00\x00" + largeCOPY,
+			want:  ErrDecompressBlock,
+			cause: ErrCopySizeMismatch,
+		},
+		{
+			name:  "large-copy",
+			table: smallCOPY + "COPY\xff\x00\x00\x00",
+			want:  ErrDecompressBlock,
+			cause: ErrCopySizeMismatch,
+		},
+		{
+			name:  "negative-lz4",
+			table: "LZ4 \xff\xff\xff\xff" + largeCOPY,
+			want:  ErrReadBlockTable,
+			cause: ErrBlockTableInvalidSize,
+		},
+		{
+			name:  "empty-lz4",
+			table: "LZ4 \x00\x00\x00\x00" + largeCOPY,
+			want:  ErrReadBlockTable,
+			cause: ErrBlockTableInvalidSize,
+		},
+		{
+			name:  "short-lz4",
+			table: smallCOPY + "LZ4 \x08\x00\x00\x00",
+			want:  ErrReadBlockTable,
+			cause: ErrBlockTableInvalidSize,
+		},
+		{
+			name:  "truncated-lz4-descriptor",
+			table: smallCOPY + "LZ4 \x08",
+			want:  ErrReadBlockTable,
+			cause: ErrBlockTableSizeRead,
+		},
+		{
+			name:  "block-limit",
+			table: smallCOPY + largeCOPY,
+			opts:  &ReadOptions{MaxBlockBytes: 255},
+			want:  ErrReadLimitExceeded,
+		},
+		{
+			name:  "aggregate-body-limit",
+			table: smallCOPY + largeCOPY,
+			opts:  &ReadOptions{MaxInputBytes: 300},
+			want:  ErrReadLimitExceeded,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			header := newReadFixtureHeader(t)
+			header.Width, header.Height = 8, 8
+			header.Caps |= bcn.DDSCapsMipmap
+			header.MipMapCount = 2
+			data := makeReadFixture(t, header, nil, tc.table)
+			tableEnd := int64(len(data) - len(tc.table) + 2*8)
+
+			checkError := func(path string, err error) {
+				t.Helper()
+
+				if !errors.Is(err, tc.want) || (tc.cause != nil && !errors.Is(err, tc.cause)) {
+					t.Errorf("%s decode = %v, want %v (cause %v)", path, err, tc.want, tc.cause)
+				}
+			}
+
+			_, err := ReadWithOptions(writeReadFixture(t, data), tc.opts)
+			checkError("file", err)
+
+			d := NewDecoder()
+
+			for _, path := range []string{"seekable", "sequential"} {
+				reader := &guardedBlockTableReader{Reader: bytes.NewReader(data), tableEnd: tableEnd}
+
+				var input io.Reader = reader
+
+				if path == "sequential" {
+					input = struct{ io.Reader }{Reader: reader}
+				}
+
+				_, err := d.DecodeWithOptions(input, tc.opts)
+				checkError(path, err)
+
+				if reader.bodyReads != 0 || reader.bodySeeks != 0 {
+					t.Errorf(
+						"%s attempted %d body reads and %d body seeks",
+						path, reader.bodyReads, reader.bodySeeks,
+					)
+				}
+			}
+		})
 	}
 }
 

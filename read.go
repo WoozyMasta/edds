@@ -45,6 +45,9 @@ const (
 
 	// dx10MiscTextureCube is the DX10 miscellaneous flag that marks a cubemap.
 	dx10MiscTextureCube = 0x4
+
+	// minStoredLZ4Size covers the raw-size prefix, first chunk header, and nonempty chunk data.
+	minStoredLZ4Size = 4 + 4 + 1
 )
 
 // ReadOptions configures EDDS reading (e.g. BCn decode workers).
@@ -59,7 +62,9 @@ type ReadOptions struct {
 	MaxDecodedBytes int
 	// MaxImageBytes limits the decoded NRGBA image. Zero uses the default.
 	MaxImageBytes int
-	// MaxInputBytes limits buffered stream and legacy EDDS input. Zero uses the default.
+	// MaxInputBytes limits file size, buffered stream and legacy input,
+	// and the total size of current block bodies.
+	// Zero uses the default.
 	MaxInputBytes int64
 }
 
@@ -197,7 +202,9 @@ func ReadWithOptions(path string, opts *ReadOptions) (image.Image, error) {
 			return nil, countErr
 		}
 
-		mipData, mipWidth, mipHeight, err = readLargestMipFromBlocks(f, header, expectedSize, mipMapCount, limits)
+		mipData, mipWidth, mipHeight, err = readLargestMipFromBlocks(
+			f, header, format, expectedSize, mipMapCount, limits,
+		)
 	} else {
 		mipData, mipWidth, mipHeight, err = readLegacySingleBlock(f, header, dx10, expectedSize, limits)
 	}
@@ -331,7 +338,9 @@ func (d *Decoder) decodeReadSeeker(r io.ReadSeeker, opts *ReadOptions, limits re
 			return nil, countErr
 		}
 
-		mipData, mipWidth, mipHeight, err = d.readLargestMipFromBlocks(r, header, expectedSize, mipMapCount, limits)
+		mipData, mipWidth, mipHeight, err = d.readLargestMipFromBlocks(
+			r, header, format, expectedSize, mipMapCount, limits,
+		)
 	} else {
 		mipData, mipWidth, mipHeight, err = d.readLegacySingleBlock(r, header, dx10, expectedSize, limits)
 	}
@@ -374,7 +383,9 @@ func (d *Decoder) decodeStream(r *bufio.Reader, opts *ReadOptions, limits readLi
 		return nil, err
 	}
 
-	mipData, mipWidth, mipHeight, err := d.readLargestMipFromReader(r, header, expectedSize, mipMapCount, limits)
+	mipData, mipWidth, mipHeight, err := d.readLargestMipFromReader(
+		r, header, format, expectedSize, mipMapCount, limits,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -410,6 +421,7 @@ func (d *Decoder) decodePayload(
 func readLargestMipFromBlocks(
 	r io.ReadSeeker,
 	header *bcn.DDSHeader,
+	format bcn.Format,
 	expectedSize int,
 	mipMapCount uint32,
 	limits readLimits,
@@ -423,7 +435,7 @@ func readLargestMipFromBlocks(
 		return nil, 0, 0, fmt.Errorf("%w: %w", ErrReadBlockTable, err)
 	}
 
-	if err := validateBlockTable(table, limits); err != nil {
+	if err := validateBlockTable(table, header, format, expectedSize, limits); err != nil {
 		return nil, 0, 0, err
 	}
 
@@ -467,6 +479,7 @@ func readLargestMipFromBlocks(
 func (d *Decoder) readLargestMipFromBlocksInto(
 	r io.ReadSeeker,
 	header *bcn.DDSHeader,
+	format bcn.Format,
 	expectedSize int,
 	mipMapCount uint32,
 	limits readLimits,
@@ -481,7 +494,7 @@ func (d *Decoder) readLargestMipFromBlocksInto(
 	}
 
 	d.blockTable = table
-	if err := validateBlockTable(table, limits); err != nil {
+	if err := validateBlockTable(table, header, format, expectedSize, limits); err != nil {
 		return nil, 0, 0, err
 	}
 
@@ -528,17 +541,19 @@ func (d *Decoder) readLargestMipFromBlocksInto(
 func (d *Decoder) readLargestMipFromBlocks(
 	r io.ReadSeeker,
 	header *bcn.DDSHeader,
+	format bcn.Format,
 	expectedSize int,
 	mipMapCount uint32,
 	limits readLimits,
 ) ([]byte, int, int, error) {
-	return d.readLargestMipFromBlocksInto(r, header, expectedSize, mipMapCount, limits)
+	return d.readLargestMipFromBlocksInto(r, header, format, expectedSize, mipMapCount, limits)
 }
 
 // readLargestMipFromReader reads the largest mipmap from a sequential EDDS stream.
 func (d *Decoder) readLargestMipFromReader(
 	r io.Reader,
 	header *bcn.DDSHeader,
+	format bcn.Format,
 	expectedSize int,
 	mipMapCount uint32,
 	limits readLimits,
@@ -548,7 +563,7 @@ func (d *Decoder) readLargestMipFromReader(
 		return nil, 0, 0, fmt.Errorf("%w: %w", ErrReadBlockTable, err)
 	}
 
-	if err := validateBlockTable(table, limits); err != nil {
+	if err := validateBlockTable(table, header, format, expectedSize, limits); err != nil {
 		return nil, 0, 0, err
 	}
 
@@ -840,15 +855,64 @@ func readMipMapCount(header *bcn.DDSHeader, limits readLimits) (uint32, error) {
 	return mipMapCount, nil
 }
 
-// validateBlockTable ensures every block body fits within the configured limit.
-func validateBlockTable(table []blockHeader, limits readLimits) error {
+// validateBlockTable checks the descriptors in smallest-to-largest mip order.
+// The contents of skipped compressed bodies, including size prefixes and chunks, are unchecked.
+func validateBlockTable(
+	table []blockHeader,
+	header *bcn.DDSHeader,
+	format bcn.Format,
+	expectedSize int,
+	limits readLimits,
+) error {
+	var storedBytes int64
+
 	for i, block := range table {
-		if int64(block.Size) > int64(limits.maxBlockBytes) {
+		size := int64(block.Size)
+		if size > int64(limits.maxBlockBytes) {
 			return fmt.Errorf(
 				"%w: block %d size %d exceeds %d",
-				ErrReadLimitExceeded, i, block.Size, limits.maxBlockBytes,
+				ErrReadLimitExceeded, i, size, limits.maxBlockBytes,
 			)
 		}
+
+		mipLevel := len(table) - 1 - i
+		expected := expectedSize
+
+		if mipLevel > 0 {
+			width := mipDimension(int(header.Width), mipLevel)
+			height := mipDimension(int(header.Height), mipLevel)
+
+			var err error
+
+			expected, err = expectedReadDataLength(format, width, height, limits)
+			if err != nil {
+				return fmt.Errorf("mipmap %d: %w", i, err)
+			}
+		}
+
+		if block.Magic == BlockMagicCOPY && size != int64(expected) {
+			return fmt.Errorf(
+				"%w: mipmap %d: %w: expected %d, got %d",
+				ErrDecompressBlock, i, ErrCopySizeMismatch, expected, size,
+			)
+		}
+
+		if block.Magic == BlockMagicLZ4 && size < minStoredLZ4Size {
+			return fmt.Errorf(
+				"%w: mipmap %d: %w: LZ4 size %d is below %d",
+				ErrReadBlockTable, i, ErrBlockTableInvalidSize, size, minStoredLZ4Size,
+			)
+		}
+
+		// Body sizes alone are a lower bound on input size. Check before adding.
+		if size > limits.maxInputBytes-storedBytes {
+			return fmt.Errorf(
+				"%w: block bodies exceed %d input bytes",
+				ErrReadLimitExceeded, limits.maxInputBytes,
+			)
+		}
+
+		storedBytes += size
 	}
 
 	return nil
