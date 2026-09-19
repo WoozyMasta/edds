@@ -48,6 +48,9 @@ const (
 
 	// minStoredLZ4Size covers the raw-size prefix, first chunk header, and nonempty chunk data.
 	minStoredLZ4Size = 4 + 4 + 1
+
+	// maxConsecutiveEmptyReads bounds retries when an input returns neither data nor an error.
+	maxConsecutiveEmptyReads = 100
 )
 
 // ReadOptions configures EDDS reading (e.g. BCn decode workers).
@@ -62,9 +65,9 @@ type ReadOptions struct {
 	MaxDecodedBytes int
 	// MaxImageBytes limits the decoded NRGBA image. Zero uses the default.
 	MaxImageBytes int
-	// MaxInputBytes limits file size, buffered stream and legacy input,
-	// and the total size of current block bodies.
-	// Zero uses the default.
+	// MaxInputBytes limits the whole file for ReadWithOptions. For DecodeWithOptions,
+	// it counts bytes read or skipped from the reader's starting position.
+	// Zero uses the default. Checking legacy EOF may consume one extra byte on error.
 	MaxInputBytes int64
 }
 
@@ -87,29 +90,60 @@ type readLimits struct {
 	maxBlockBytes   int    // maximum stored bytes per block body
 	maxDecodedBytes int    // maximum bytes per mip payload after EDDS decompression
 	maxImageBytes   int    // maximum bytes in the decoded NRGBA pixel buffer
-	maxInputBytes   int64  // maximum input bytes where the total input size is checked
+	maxInputBytes   int64  // maximum input bytes relative to the start of decoding
 }
 
-// limitedReader stops a sequential decode after the configured input limit.
+// limitedReader tracks input bytes and permits an EOF probe only for legacy payloads.
 type limitedReader struct {
-	r         io.Reader
-	remaining int64
+	r         io.Reader // source reader
+	remaining int64     // bytes available in the input budget
+	probeEOF  bool      // whether legacy decoding needs to distinguish EOF at the limit
+}
+
+// limitedReadSeeker adds repositioning for table lookahead and checked body skips.
+type limitedReadSeeker struct {
+	seeker        io.Seeker // source seek operations
+	limitedReader           // reader and remaining budget
 }
 
 // Read forwards up to the remaining input budget.
 func (r *limitedReader) Read(p []byte) (int, error) {
-	if r.remaining <= 0 {
-		return 0, ErrReadLimitExceeded
+	if len(p) == 0 {
+		return 0, nil
+	}
+
+	if r.remaining == 0 {
+		return r.readAtLimit()
 	}
 
 	if int64(len(p)) > r.remaining {
 		p = p[:r.remaining]
 	}
 
-	n, err := r.r.Read(p)
+	n, err := readWithProgress(r.r, p)
 	r.remaining -= int64(n)
 
 	return n, err
+}
+
+// readAtLimit checks for legacy EOF while keeping any extra byte outside the budget.
+func (r *limitedReader) readAtLimit() (int, error) {
+	if !r.probeEOF {
+		return 0, ErrReadLimitExceeded
+	}
+
+	var probe [1]byte
+
+	n, err := readWithProgress(r.r, probe[:])
+	if err != nil && !errors.Is(err, io.EOF) {
+		return 0, err
+	}
+
+	if n > 0 {
+		return 0, ErrReadLimitExceeded
+	}
+
+	return 0, io.EOF
 }
 
 // ReadConfig reports NRGBA configuration for a supported EDDS texture from its headers.
@@ -176,7 +210,9 @@ func ReadWithOptions(path string, opts *ReadOptions) (image.Image, error) {
 		return nil, err
 	}
 
-	header, dx10, err := readEDDSHeaders(f)
+	r := newLimitedReadSeeker(f, limits.maxInputBytes)
+
+	header, dx10, err := readEDDSHeaders(r)
 	if err != nil {
 		return nil, err
 	}
@@ -186,7 +222,7 @@ func ReadWithOptions(path string, opts *ReadOptions) (image.Image, error) {
 		return nil, err
 	}
 
-	hasBlockTable, err := hasBlockTableMagicAtCurrent(f)
+	hasBlockTable, err := r.hasBlockTableMagic()
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrReadBlockTable, err)
 	}
@@ -203,10 +239,11 @@ func ReadWithOptions(path string, opts *ReadOptions) (image.Image, error) {
 		}
 
 		mipData, mipWidth, mipHeight, err = readLargestMipFromBlocks(
-			f, header, format, expectedSize, mipMapCount, limits,
+			r, header, format, expectedSize, mipMapCount, limits,
 		)
 	} else {
-		mipData, mipWidth, mipHeight, err = readLegacySingleBlock(f, header, dx10, expectedSize, limits)
+		r.probeEOF = true
+		mipData, mipWidth, mipHeight, err = readLegacySingleBlock(r, header, expectedSize, limits)
 	}
 
 	if err != nil {
@@ -237,6 +274,8 @@ func (d *Decoder) Decode(r io.Reader) (image.Image, error) {
 }
 
 // DecodeWithOptions reads and decodes an EDDS stream with the given options.
+// Current EDDS decoding stops after one image, with bounded read-ahead on non-seekable input.
+// Legacy decoding reads to EOF.
 func (d *Decoder) DecodeWithOptions(r io.Reader, opts *ReadOptions) (image.Image, error) {
 	limits, err := normalizeReadLimits(opts)
 	if err != nil {
@@ -244,12 +283,30 @@ func (d *Decoder) DecodeWithOptions(r io.Reader, opts *ReadOptions) (image.Image
 	}
 
 	if rs, ok := r.(io.ReadSeeker); ok {
-		return d.decodeReadSeeker(rs, opts, limits)
+		return d.decodeReadSeeker(newLimitedReadSeeker(rs, limits.maxInputBytes), opts, limits)
 	}
 
-	stream := bufio.NewReader(&limitedReader{r: r, remaining: limits.maxInputBytes})
+	return d.decodeStream(&limitedReader{r: r, remaining: limits.maxInputBytes}, opts, limits)
+}
 
-	return d.decodeStream(stream, opts, limits)
+// newLimitedReadSeeker tracks the budget from the input's current position.
+func newLimitedReadSeeker(r io.ReadSeeker, budget int64) *limitedReadSeeker {
+	return &limitedReadSeeker{
+		seeker:        r,
+		limitedReader: limitedReader{r: r, remaining: budget},
+	}
+}
+
+// readWithProgress handles transient empty reads and stops on a stalled reader.
+func readWithProgress(r io.Reader, p []byte) (int, error) {
+	for range maxConsecutiveEmptyReads {
+		n, err := r.Read(p)
+		if n != 0 || err != nil {
+			return n, err
+		}
+	}
+
+	return 0, io.ErrNoProgress
 }
 
 // normalizeReadLimits applies default limits and validates caller-provided overrides.
@@ -310,8 +367,8 @@ func normalizeReadLimits(opts *ReadOptions) (readLimits, error) {
 	return limits, nil
 }
 
-// decodeReadSeeker decodes an EDDS stream and supports seeking back for legacy input.
-func (d *Decoder) decodeReadSeeker(r io.ReadSeeker, opts *ReadOptions, limits readLimits) (image.Image, error) {
+// decodeReadSeeker decodes an EDDS stream with bounded lookahead and body skips.
+func (d *Decoder) decodeReadSeeker(r *limitedReadSeeker, opts *ReadOptions, limits readLimits) (image.Image, error) {
 	header, dx10, err := readEDDSHeaders(r)
 	if err != nil {
 		return nil, err
@@ -322,7 +379,7 @@ func (d *Decoder) decodeReadSeeker(r io.ReadSeeker, opts *ReadOptions, limits re
 		return nil, err
 	}
 
-	hasBlockTable, err := hasBlockTableMagicAtCurrent(r)
+	hasBlockTable, err := r.hasBlockTableMagic()
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrReadBlockTable, err)
 	}
@@ -342,7 +399,8 @@ func (d *Decoder) decodeReadSeeker(r io.ReadSeeker, opts *ReadOptions, limits re
 			r, header, format, expectedSize, mipMapCount, limits,
 		)
 	} else {
-		mipData, mipWidth, mipHeight, err = d.readLegacySingleBlock(r, header, dx10, expectedSize, limits)
+		r.probeEOF = true
+		mipData, mipWidth, mipHeight, err = d.readLegacySingleBlockFromReader(r, header, expectedSize, limits)
 	}
 
 	if err != nil {
@@ -353,7 +411,9 @@ func (d *Decoder) decodeReadSeeker(r io.ReadSeeker, opts *ReadOptions, limits re
 }
 
 // decodeStream decodes a non-seekable EDDS stream without buffering the whole input.
-func (d *Decoder) decodeStream(r *bufio.Reader, opts *ReadOptions, limits readLimits) (image.Image, error) {
+func (d *Decoder) decodeStream(input *limitedReader, opts *ReadOptions, limits readLimits) (image.Image, error) {
+	r := bufio.NewReader(input)
+
 	header, dx10, err := readEDDSHeaders(r)
 	if err != nil {
 		return nil, err
@@ -370,6 +430,8 @@ func (d *Decoder) decodeStream(r *bufio.Reader, opts *ReadOptions, limits readLi
 	}
 
 	if !hasBlockTable {
+		input.probeEOF = true
+
 		mipData, mipWidth, mipHeight, err := d.readLegacySingleBlockFromReader(r, header, expectedSize, limits)
 		if err != nil {
 			return nil, err
@@ -383,9 +445,18 @@ func (d *Decoder) decodeStream(r *bufio.Reader, opts *ReadOptions, limits readLi
 		return nil, err
 	}
 
-	mipData, mipWidth, mipHeight, err := d.readLargestMipFromReader(
-		r, header, format, expectedSize, mipMapCount, limits,
-	)
+	table, err := readBlockTable(r, mipMapCount)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrReadBlockTable, err)
+	}
+
+	// Buffered bytes have been charged to the source even though the body has not consumed them.
+	bodyBudget := input.remaining + int64(r.Buffered())
+	if _, err := validateBlockTable(table, header, format, expectedSize, bodyBudget, limits); err != nil {
+		return nil, err
+	}
+
+	mipData, mipWidth, mipHeight, err := d.readLargestMipFromReader(r, header, expectedSize, table)
 	if err != nil {
 		return nil, err
 	}
@@ -419,7 +490,7 @@ func (d *Decoder) decodePayload(
 
 // readLargestMipFromBlocks reads the largest mipmap from the blocks.
 func readLargestMipFromBlocks(
-	r io.ReadSeeker,
+	r *limitedReadSeeker,
 	header *bcn.DDSHeader,
 	format bcn.Format,
 	expectedSize int,
@@ -435,49 +506,39 @@ func readLargestMipFromBlocks(
 		return nil, 0, 0, fmt.Errorf("%w: %w", ErrReadBlockTable, err)
 	}
 
-	if err := validateBlockTable(table, header, format, expectedSize, limits); err != nil {
+	storedBytes, err := validateBlockTable(table, header, format, expectedSize, r.remaining, limits)
+	if err != nil {
 		return nil, 0, 0, err
 	}
 
-	// EDDS writes the block table and payloads from smallest to largest mip.
-	// The largest mip is therefore the last logical level and is selected here.
-	for i := range mipMapCount {
-		mipLevel := mipMapCount - i - 1
-		if mipLevel != 0 {
-			if _, err := r.Seek(int64(table[i].Size), io.SeekCurrent); err != nil {
-				return nil, 0, 0, fmt.Errorf("%w: mipmap %d: %w", ErrSkipBlockBody, i, err)
-			}
-
-			continue
-		}
-
-		block, err := readBlockBody(r, table[i])
-		if err != nil {
-			return nil, 0, 0, fmt.Errorf("%w: mipmap %d: %w", ErrReadBlockBody, i, err)
-		}
-
-		decompressed, err := decompressBlock(block, expectedSize)
-		if err != nil {
-			return nil, 0, 0, fmt.Errorf("%w: mipmap %d: %w", ErrDecompressBlock, i, err)
-		}
-
-		if len(decompressed) != expectedSize {
-			return nil, 0, 0, fmt.Errorf(
-				"%w: expected %d, got %d",
-				ErrLargestMipSizeMismatch,
-				expectedSize,
-				len(decompressed))
-		}
-
-		return decompressed, int(header.Width), int(header.Height), nil
+	last := len(table) - 1
+	if err := r.seekToLargestBlock(storedBytes, int64(table[last].Size)); err != nil {
+		return nil, 0, 0, err
 	}
 
-	return nil, 0, 0, fmt.Errorf("%w: mipmaps=%d", ErrPickLargestMip, mipMapCount)
+	block, err := readBlockBody(r, table[last])
+	if err != nil {
+		return nil, 0, 0, fmt.Errorf("%w: mipmap %d: %w", ErrReadBlockBody, last, err)
+	}
+
+	decompressed, err := decompressBlock(block, expectedSize)
+	if err != nil {
+		return nil, 0, 0, fmt.Errorf("%w: mipmap %d: %w", ErrDecompressBlock, last, err)
+	}
+
+	if len(decompressed) != expectedSize {
+		return nil, 0, 0, fmt.Errorf(
+			"%w: expected %d, got %d",
+			ErrLargestMipSizeMismatch, expectedSize, len(decompressed),
+		)
+	}
+
+	return decompressed, int(header.Width), int(header.Height), nil
 }
 
 // readLargestMipFromBlocksInto reads the largest mipmap using Decoder-owned buffers.
 func (d *Decoder) readLargestMipFromBlocksInto(
-	r io.ReadSeeker,
+	r *limitedReadSeeker,
 	header *bcn.DDSHeader,
 	format bcn.Format,
 	expectedSize int,
@@ -494,52 +555,43 @@ func (d *Decoder) readLargestMipFromBlocksInto(
 	}
 
 	d.blockTable = table
-	if err := validateBlockTable(table, header, format, expectedSize, limits); err != nil {
+
+	storedBytes, err := validateBlockTable(table, header, format, expectedSize, r.remaining, limits)
+	if err != nil {
 		return nil, 0, 0, err
 	}
 
-	// EDDS writes the block table and payloads from smallest to largest mip.
-	// The largest mip is therefore the last logical level and is selected here.
-	for i := range mipMapCount {
-		mipLevel := mipMapCount - i - 1
-		if mipLevel != 0 {
-			if _, err := r.Seek(int64(table[i].Size), io.SeekCurrent); err != nil {
-				return nil, 0, 0, fmt.Errorf("%w: mipmap %d: %w", ErrSkipBlockBody, i, err)
-			}
-
-			continue
-		}
-
-		block, data, err := readBlockBodyInto(d.blockData, r, table[i])
-		if err != nil {
-			return nil, 0, 0, fmt.Errorf("%w: mipmap %d: %w", ErrReadBlockBody, i, err)
-		}
-
-		d.blockData = data
-
-		decompressed, err := d.decompressor.decompressBlock(d.raw, block, expectedSize)
-		if err != nil {
-			return nil, 0, 0, fmt.Errorf("%w: mipmap %d: %w", ErrDecompressBlock, i, err)
-		}
-
-		d.raw = decompressed
-		if len(decompressed) != expectedSize {
-			return nil, 0, 0, fmt.Errorf(
-				"%w: expected %d, got %d",
-				ErrLargestMipSizeMismatch,
-				expectedSize,
-				len(decompressed))
-		}
-
-		return decompressed, int(header.Width), int(header.Height), nil
+	last := len(table) - 1
+	if err := r.seekToLargestBlock(storedBytes, int64(table[last].Size)); err != nil {
+		return nil, 0, 0, err
 	}
 
-	return nil, 0, 0, fmt.Errorf("%w: mipmaps=%d", ErrPickLargestMip, mipMapCount)
+	block, data, err := readBlockBodyInto(d.blockData, r, table[last])
+	if err != nil {
+		return nil, 0, 0, fmt.Errorf("%w: mipmap %d: %w", ErrReadBlockBody, last, err)
+	}
+
+	d.blockData = data
+
+	decompressed, err := d.decompressor.decompressBlock(d.raw, block, expectedSize)
+	if err != nil {
+		return nil, 0, 0, fmt.Errorf("%w: mipmap %d: %w", ErrDecompressBlock, last, err)
+	}
+
+	d.raw = decompressed
+	if len(decompressed) != expectedSize {
+		return nil, 0, 0, fmt.Errorf(
+			"%w: expected %d, got %d",
+			ErrLargestMipSizeMismatch, expectedSize, len(decompressed),
+		)
+	}
+
+	return decompressed, int(header.Width), int(header.Height), nil
 }
 
 // readLargestMipFromBlocks reads the largest mipmap through the reusable Decoder path.
 func (d *Decoder) readLargestMipFromBlocks(
-	r io.ReadSeeker,
+	r *limitedReadSeeker,
 	header *bcn.DDSHeader,
 	format bcn.Format,
 	expectedSize int,
@@ -553,31 +605,19 @@ func (d *Decoder) readLargestMipFromBlocks(
 func (d *Decoder) readLargestMipFromReader(
 	r io.Reader,
 	header *bcn.DDSHeader,
-	format bcn.Format,
 	expectedSize int,
-	mipMapCount uint32,
-	limits readLimits,
+	table []blockHeader,
 ) ([]byte, int, int, error) {
-	table, err := readBlockTable(r, mipMapCount)
-	if err != nil {
-		return nil, 0, 0, fmt.Errorf("%w: %w", ErrReadBlockTable, err)
-	}
-
-	if err := validateBlockTable(table, header, format, expectedSize, limits); err != nil {
-		return nil, 0, 0, err
-	}
-
-	for i := range mipMapCount {
-		mipLevel := mipMapCount - i - 1
-		if mipLevel != 0 {
-			if err := discardBlockBody(r, table[i].Size); err != nil {
+	for i, entry := range table {
+		if i != len(table)-1 {
+			if err := discardBlockBody(r, int64(entry.Size)); err != nil {
 				return nil, 0, 0, fmt.Errorf("%w: mipmap %d: %w", ErrSkipBlockBody, i, err)
 			}
 
 			continue
 		}
 
-		block, data, err := readBlockBodyInto(d.blockData, r, table[i])
+		block, data, err := readBlockBodyInto(d.blockData, r, entry)
 		if err != nil {
 			return nil, 0, 0, fmt.Errorf("%w: mipmap %d: %w", ErrReadBlockBody, i, err)
 		}
@@ -594,7 +634,7 @@ func (d *Decoder) readLargestMipFromReader(
 		return decompressed, int(header.Width), int(header.Height), nil
 	}
 
-	return nil, 0, 0, fmt.Errorf("%w: mipmaps=%d", ErrPickLargestMip, mipMapCount)
+	return nil, 0, 0, fmt.Errorf("%w: mipmaps=%d", ErrPickLargestMip, len(table))
 }
 
 // hasBlockTableMagic reports whether the next bytes begin a current EDDS block table.
@@ -607,17 +647,19 @@ func hasBlockTableMagic(r *bufio.Reader) (bool, error) {
 	return isBlockTableMagic(magic), nil
 }
 
-// hasBlockTableMagicAtCurrent reports whether an io.ReadSeeker is positioned at a current block table.
-func hasBlockTableMagicAtCurrent(r io.ReadSeeker) (bool, error) {
-	position, err := r.Seek(0, io.SeekCurrent)
+// hasBlockTableMagic peeks at the block marker and restores the position and budget.
+func (r *limitedReadSeeker) hasBlockTableMagic() (bool, error) {
+	position, err := r.seeker.Seek(0, io.SeekCurrent)
 	if err != nil {
 		return false, err
 	}
 
 	var magic [4]byte
 
+	budget := r.remaining
 	_, readErr := io.ReadFull(r, magic[:])
-	_, seekErr := r.Seek(position, io.SeekStart)
+	_, seekErr := r.seeker.Seek(position, io.SeekStart)
+	r.remaining = budget
 
 	if readErr != nil {
 		return false, readErr
@@ -630,14 +672,70 @@ func hasBlockTableMagicAtCurrent(r io.ReadSeeker) (bool, error) {
 	return isBlockTableMagic(magic[:]), nil
 }
 
+// seekToLargestBlock checks the physical size before skipping smaller mip bodies.
+// If SeekEnd fails, consume the smaller bodies through the bounded reader.
+func (r *limitedReadSeeker) seekToLargestBlock(storedBytes, largestBytes int64) error {
+	position, err := r.seeker.Seek(0, io.SeekCurrent)
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrSkipBlockBody, err)
+	}
+
+	if position < 0 {
+		return fmt.Errorf("%w: invalid position %d", ErrSkipBlockBody, position)
+	}
+
+	end, endErr := r.seeker.Seek(0, io.SeekEnd)
+	skippedBytes := storedBytes - largestBytes
+	destination := position
+
+	var available int64
+
+	if endErr == nil && end >= position {
+		available = end - position
+		if available >= storedBytes {
+			// The validated end position bounds this addition.
+			destination += skippedBytes
+		}
+	}
+
+	if _, err := r.seeker.Seek(destination, io.SeekStart); err != nil {
+		return fmt.Errorf("%w: %w", ErrSkipBlockBody, err)
+	}
+
+	if endErr != nil {
+		if err := discardBlockBody(r, skippedBytes); err != nil {
+			return fmt.Errorf("%w: %w", ErrSkipBlockBody, err)
+		}
+
+		return nil
+	}
+
+	if available < skippedBytes {
+		return fmt.Errorf("%w: %w", ErrSkipBlockBody, io.EOF)
+	}
+
+	if available < storedBytes {
+		bodyErr := io.EOF
+		if available > skippedBytes {
+			bodyErr = io.ErrUnexpectedEOF
+		}
+
+		return fmt.Errorf("%w: %w: %w", ErrReadBlockBody, ErrBlockBodyRead, bodyErr)
+	}
+
+	r.remaining -= skippedBytes
+
+	return nil
+}
+
 // isBlockTableMagic reports whether magic is a supported current EDDS block marker.
 func isBlockTableMagic(magic []byte) bool {
 	return bytes.Equal(magic, []byte(BlockMagicCOPY)) || bytes.Equal(magic, []byte(BlockMagicLZ4))
 }
 
 // discardBlockBody consumes one block body from a sequential EDDS stream.
-func discardBlockBody(r io.Reader, size int32) error {
-	_, err := io.CopyN(io.Discard, r, int64(size))
+func discardBlockBody(r io.Reader, size int64) error {
+	_, err := io.CopyN(io.Discard, r, size)
 
 	return err
 }
@@ -646,21 +744,11 @@ func discardBlockBody(r io.Reader, size int32) error {
 // Some legacy files do not have a valid block table after the DDS header
 // and instead store a single payload blob.
 func readLegacySingleBlock(
-	r io.ReadSeeker,
+	r io.Reader,
 	header *bcn.DDSHeader,
-	dx10 *bcn.DDSHeaderDX10,
 	expectedSize int,
 	limits readLimits,
 ) ([]byte, int, int, error) {
-	headerSize := int64(4 + bcn.DDSHeaderSize)
-	if dx10 != nil {
-		headerSize += 20
-	}
-
-	if _, err := r.Seek(headerSize, io.SeekStart); err != nil {
-		return nil, 0, 0, fmt.Errorf("%w: %w", ErrSeekDataStart, err)
-	}
-
 	remainingData, err := readAllWithLimit(r, int64(limits.maxBlockBytes))
 	if err != nil {
 		return nil, 0, 0, fmt.Errorf("%w: %w", ErrReadRemainingData, err)
@@ -684,32 +772,6 @@ func readLegacySingleBlock(
 	}
 
 	return nil, 0, 0, fmt.Errorf("%w: %w", ErrParseSingleBlock, err)
-}
-
-// readLegacySingleBlock reads old EDDS payloads
-// without a block table using Decoder-owned buffers.
-// Some legacy files do not have a valid block table after the DDS header
-// and instead store a single payload blob.
-// We treat that blob as an LZ4 block first, and if decompression fails
-// but the size already matches the expected mip size,
-// we accept it as raw uncompressed data.
-func (d *Decoder) readLegacySingleBlock(
-	r io.ReadSeeker,
-	header *bcn.DDSHeader,
-	dx10 *bcn.DDSHeaderDX10,
-	expectedSize int,
-	limits readLimits,
-) ([]byte, int, int, error) {
-	headerSize := int64(4 + bcn.DDSHeaderSize)
-	if dx10 != nil {
-		headerSize += 20
-	}
-
-	if _, err := r.Seek(headerSize, io.SeekStart); err != nil {
-		return nil, 0, 0, fmt.Errorf("%w: %w", ErrSeekDataStart, err)
-	}
-
-	return d.readLegacySingleBlockFromReader(r, header, expectedSize, limits)
 }
 
 // readLegacySingleBlockFromReader reads a bounded legacy EDDS payload from r.
@@ -862,14 +924,15 @@ func validateBlockTable(
 	header *bcn.DDSHeader,
 	format bcn.Format,
 	expectedSize int,
+	bodyBudget int64,
 	limits readLimits,
-) error {
+) (int64, error) {
 	var storedBytes int64
 
 	for i, block := range table {
 		size := int64(block.Size)
 		if size > int64(limits.maxBlockBytes) {
-			return fmt.Errorf(
+			return 0, fmt.Errorf(
 				"%w: block %d size %d exceeds %d",
 				ErrReadLimitExceeded, i, size, limits.maxBlockBytes,
 			)
@@ -886,36 +949,35 @@ func validateBlockTable(
 
 			expected, err = expectedReadDataLength(format, width, height, limits)
 			if err != nil {
-				return fmt.Errorf("mipmap %d: %w", i, err)
+				return 0, fmt.Errorf("mipmap %d: %w", i, err)
 			}
 		}
 
 		if block.Magic == BlockMagicCOPY && size != int64(expected) {
-			return fmt.Errorf(
+			return 0, fmt.Errorf(
 				"%w: mipmap %d: %w: expected %d, got %d",
 				ErrDecompressBlock, i, ErrCopySizeMismatch, expected, size,
 			)
 		}
 
 		if block.Magic == BlockMagicLZ4 && size < minStoredLZ4Size {
-			return fmt.Errorf(
+			return 0, fmt.Errorf(
 				"%w: mipmap %d: %w: LZ4 size %d is below %d",
 				ErrReadBlockTable, i, ErrBlockTableInvalidSize, size, minStoredLZ4Size,
 			)
 		}
 
-		// Body sizes alone are a lower bound on input size. Check before adding.
-		if size > limits.maxInputBytes-storedBytes {
-			return fmt.Errorf(
-				"%w: block bodies exceed %d input bytes",
-				ErrReadLimitExceeded, limits.maxInputBytes,
+		if size > bodyBudget-storedBytes {
+			return 0, fmt.Errorf(
+				"%w: block bodies exceed remaining %d input bytes",
+				ErrReadLimitExceeded, bodyBudget,
 			)
 		}
 
 		storedBytes += size
 	}
 
-	return nil
+	return storedBytes, nil
 }
 
 // expectedReadDataLength validates the raw mip payload and decoded image sizes.
@@ -948,7 +1010,7 @@ func expectedReadDataLength(format bcn.Format, width, height int, limits readLim
 	return size, nil
 }
 
-// validateInputFileSize rejects files that exceed the configured buffered-input limit.
+// validateInputFileSize applies the budget to the entire file.
 func validateInputFileSize(f *os.File, limits readLimits) error {
 	info, err := f.Stat()
 	if err != nil {

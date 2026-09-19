@@ -1185,7 +1185,7 @@ func TestReadLimits(t *testing.T) {
 	}
 
 	_, _, _, err = readLargestMipFromBlocks(
-		bytes.NewReader(blockTable.Bytes()),
+		newLimitedReadSeeker(bytes.NewReader(blockTable.Bytes()), int64(blockTable.Len())+1024),
 		&bcn.DDSHeader{Width: 4, Height: 4},
 		bcn.FormatDXT1,
 		8,

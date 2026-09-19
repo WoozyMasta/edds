@@ -31,7 +31,7 @@ type guardedBlockTableReader struct {
 	*bytes.Reader       // DDS header and block table
 	tableEnd      int64 // offset of the first body after both entries
 	bodyReads     int   // reads attempted at or beyond tableEnd
-	bodySeeks     int   // relative seeks used to skip a mip body
+	bodySeeks     int   // end probes and relative seeks used to skip bodies
 }
 
 // Read reads the fixture and counts attempts to read past its end.
@@ -45,7 +45,7 @@ func (r *guardedBlockTableReader) Read(p []byte) (int, error) {
 
 // Seek permits table lookahead and records seeks used for body skips.
 func (r *guardedBlockTableReader) Seek(offset int64, whence int) (int64, error) {
-	if whence == io.SeekCurrent && offset != 0 {
+	if whence == io.SeekEnd || (whence == io.SeekCurrent && offset != 0) {
 		r.bodySeeks++
 	}
 
