@@ -6,6 +6,7 @@ package edds
 
 import (
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 )
@@ -15,6 +16,9 @@ const (
 	BlockMagicCOPY = "COPY"
 	// BlockMagicLZ4 marks an LZ4-compressed block.
 	BlockMagicLZ4 = "LZ4 "
+
+	// initialBlockReadBytes caps allocation before receiving an unverified body.
+	initialBlockReadBytes = 32 << 10
 )
 
 // Block represents one mipmap block body.
@@ -102,24 +106,69 @@ func readBlockTable(r io.Reader, mipMapCount uint32) ([]blockHeader, error) {
 }
 
 // readBlockBody reads one block body using a block table header.
-func readBlockBody(r io.Reader, h blockHeader) (*Block, error) {
-	block, _, err := readBlockBodyInto(nil, r, h)
+func readBlockBody(r io.Reader, h blockHeader, sizeVerified bool) (*Block, error) {
+	block, _, err := readBlockBodyInto(nil, r, h, sizeVerified)
 
 	return block, err
 }
 
 // readBlockBodyInto reads one block body into a reusable buffer.
-func readBlockBodyInto(dst []byte, r io.Reader, h blockHeader) (*Block, []byte, error) {
+// Without a verified size, new capacity grows as bytes arrive.
+func readBlockBodyInto(dst []byte, r io.Reader, h blockHeader, sizeVerified bool) (*Block, []byte, error) {
 	if h.Size < 0 {
 		return nil, dst, fmt.Errorf("%w: %d", ErrBlockBodyInvalidSize, h.Size)
 	}
 
-	data := ensureLen(dst, int(h.Size))
-	if _, err := io.ReadFull(r, data); err != nil {
+	size := int(h.Size)
+
+	var (
+		data []byte
+		err  error
+	)
+
+	if sizeVerified || size <= cap(dst) || size <= initialBlockReadBytes {
+		data = ensureLen(dst, size)
+		n, readErr := io.ReadFull(r, data)
+		data, err = data[:n], readErr
+	} else {
+		data, err = readBlockBodyStaged(dst, r, size)
+	}
+
+	if err != nil {
 		return nil, data, fmt.Errorf("%w: %s: %w", ErrBlockBodyRead, h.Magic, err)
 	}
 
 	return &Block{Magic: h.Magic, Size: h.Size, Data: data}, data, nil
+}
+
+// readBlockBodyStaged grows a short buffer only after filling its current capacity.
+func readBlockBodyStaged(dst []byte, r io.Reader, size int) ([]byte, error) {
+	data := dst[:cap(dst)]
+	read := 0
+
+	for read < size {
+		if read == len(data) {
+			// Limit growth by the received bytes and the remaining size.
+			growth := min(size-read, max(read, initialBlockReadBytes))
+			next := make([]byte, read+growth)
+			copy(next, data)
+
+			data = next
+		}
+
+		n, err := readWithProgress(r, data[read:])
+		read += n
+
+		if err != nil && read < size {
+			if read > 0 && errors.Is(err, io.EOF) {
+				err = io.ErrUnexpectedEOF
+			}
+
+			return data[:read], err
+		}
+	}
+
+	return data, nil
 }
 
 // ensureBlockHeaderSlots returns slots resized to n, allocating only when capacity is insufficient.

@@ -507,17 +507,12 @@ func (d *blockDecompressor) decompressBlock(dst []byte, block *Block, expectedUn
 
 	const dictCap = 64 * 1024
 
-	if cap(d.dict) < dictCap {
-		d.dict = make([]byte, dictCap)
-	}
+	var dict, target []byte
 
-	dict := d.dict[:dictCap]
 	dictSize := 0
-
-	target := ensureLen(dst, targetSize)
 	outIdx := 0
-
 	offset := 0
+
 	for {
 		remainingData := len(data) - offset
 		if remainingData < 4 {
@@ -535,6 +530,31 @@ func (d *blockDecompressor) decompressBlock(dst []byte, block *Block, expectedUn
 		remainingData = len(data) - offset
 		if cSize <= 0 || cSize > remainingData {
 			return nil, fmt.Errorf("%w: %d (remaining %d)", ErrInvalidChunkSize, cSize, remainingData)
+		}
+
+		if target == nil {
+			// A continuation needs a complete header after the first chunk.
+			if (flags&0x80) == 0 && len(data)-offset < 4 {
+				return nil, fmt.Errorf(
+					"%w: need 4 bytes header, have %d",
+					ErrChunkStreamTruncated, len(data)-offset,
+				)
+			}
+
+			// A single final chunk cannot produce more than one chunk of output.
+			if (flags&0x80) != 0 && targetSize > ChunkSize {
+				return nil, fmt.Errorf(
+					"%w: expected %d, final chunk limit %d",
+					ErrDecodedSizeMismatch, targetSize, ChunkSize,
+				)
+			}
+
+			if cap(d.dict) < dictCap {
+				d.dict = make([]byte, dictCap)
+			}
+
+			dict = d.dict[:dictCap]
+			target = ensureLen(dst, targetSize)
 		}
 
 		compressed := data[offset : offset+cSize]

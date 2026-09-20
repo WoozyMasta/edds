@@ -512,11 +512,13 @@ func readLargestMipFromBlocks(
 	}
 
 	last := len(table) - 1
-	if err := r.seekToLargestBlock(storedBytes, int64(table[last].Size)); err != nil {
+
+	sizeVerified, err := r.seekToLargestBlock(storedBytes, int64(table[last].Size))
+	if err != nil {
 		return nil, 0, 0, err
 	}
 
-	block, err := readBlockBody(r, table[last])
+	block, err := readBlockBody(r, table[last], sizeVerified)
 	if err != nil {
 		return nil, 0, 0, fmt.Errorf("%w: mipmap %d: %w", ErrReadBlockBody, last, err)
 	}
@@ -562,11 +564,13 @@ func (d *Decoder) readLargestMipFromBlocksInto(
 	}
 
 	last := len(table) - 1
-	if err := r.seekToLargestBlock(storedBytes, int64(table[last].Size)); err != nil {
+
+	sizeVerified, err := r.seekToLargestBlock(storedBytes, int64(table[last].Size))
+	if err != nil {
 		return nil, 0, 0, err
 	}
 
-	block, data, err := readBlockBodyInto(d.blockData, r, table[last])
+	block, data, err := readBlockBodyInto(d.blockData, r, table[last], sizeVerified)
 	if err != nil {
 		return nil, 0, 0, fmt.Errorf("%w: mipmap %d: %w", ErrReadBlockBody, last, err)
 	}
@@ -617,7 +621,7 @@ func (d *Decoder) readLargestMipFromReader(
 			continue
 		}
 
-		block, data, err := readBlockBodyInto(d.blockData, r, entry)
+		block, data, err := readBlockBodyInto(d.blockData, r, entry, false)
 		if err != nil {
 			return nil, 0, 0, fmt.Errorf("%w: mipmap %d: %w", ErrReadBlockBody, i, err)
 		}
@@ -672,16 +676,16 @@ func (r *limitedReadSeeker) hasBlockTableMagic() (bool, error) {
 	return isBlockTableMagic(magic[:]), nil
 }
 
-// seekToLargestBlock checks the physical size before skipping smaller mip bodies.
+// seekToLargestBlock reports whether it verified the body size against the input's end.
 // If SeekEnd fails, consume the smaller bodies through the bounded reader.
-func (r *limitedReadSeeker) seekToLargestBlock(storedBytes, largestBytes int64) error {
+func (r *limitedReadSeeker) seekToLargestBlock(storedBytes, largestBytes int64) (bool, error) {
 	position, err := r.seeker.Seek(0, io.SeekCurrent)
 	if err != nil {
-		return fmt.Errorf("%w: %w", ErrSkipBlockBody, err)
+		return false, fmt.Errorf("%w: %w", ErrSkipBlockBody, err)
 	}
 
 	if position < 0 {
-		return fmt.Errorf("%w: invalid position %d", ErrSkipBlockBody, position)
+		return false, fmt.Errorf("%w: invalid position %d", ErrSkipBlockBody, position)
 	}
 
 	end, endErr := r.seeker.Seek(0, io.SeekEnd)
@@ -699,19 +703,19 @@ func (r *limitedReadSeeker) seekToLargestBlock(storedBytes, largestBytes int64) 
 	}
 
 	if _, err := r.seeker.Seek(destination, io.SeekStart); err != nil {
-		return fmt.Errorf("%w: %w", ErrSkipBlockBody, err)
+		return false, fmt.Errorf("%w: %w", ErrSkipBlockBody, err)
 	}
 
 	if endErr != nil {
 		if err := discardBlockBody(r, skippedBytes); err != nil {
-			return fmt.Errorf("%w: %w", ErrSkipBlockBody, err)
+			return false, fmt.Errorf("%w: %w", ErrSkipBlockBody, err)
 		}
 
-		return nil
+		return false, nil
 	}
 
 	if available < skippedBytes {
-		return fmt.Errorf("%w: %w", ErrSkipBlockBody, io.EOF)
+		return false, fmt.Errorf("%w: %w", ErrSkipBlockBody, io.EOF)
 	}
 
 	if available < storedBytes {
@@ -720,12 +724,12 @@ func (r *limitedReadSeeker) seekToLargestBlock(storedBytes, largestBytes int64) 
 			bodyErr = io.ErrUnexpectedEOF
 		}
 
-		return fmt.Errorf("%w: %w: %w", ErrReadBlockBody, ErrBlockBodyRead, bodyErr)
+		return false, fmt.Errorf("%w: %w: %w", ErrReadBlockBody, ErrBlockBodyRead, bodyErr)
 	}
 
 	r.remaining -= skippedBytes
 
-	return nil
+	return true, nil
 }
 
 // isBlockTableMagic reports whether magic is a supported current EDDS block marker.
