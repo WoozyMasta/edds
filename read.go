@@ -222,7 +222,7 @@ func ReadWithOptions(path string, opts *ReadOptions) (image.Image, error) {
 		return nil, err
 	}
 
-	hasBlockTable, err := r.hasBlockTableMagic()
+	hasBlockTable, err := r.hasBlockTableMagic(expectedSize)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrReadBlockTable, err)
 	}
@@ -379,7 +379,7 @@ func (d *Decoder) decodeReadSeeker(r *limitedReadSeeker, opts *ReadOptions, limi
 		return nil, err
 	}
 
-	hasBlockTable, err := r.hasBlockTableMagic()
+	hasBlockTable, err := r.hasBlockTableMagic(expectedSize)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrReadBlockTable, err)
 	}
@@ -424,7 +424,9 @@ func (d *Decoder) decodeStream(input *limitedReader, opts *ReadOptions, limits r
 		return nil, err
 	}
 
-	hasBlockTable, err := hasBlockTableMagic(r)
+	available := input.remaining + int64(r.Buffered())
+
+	hasBlockTable, err := hasBlockTableMagic(r, blockTableLookaheadSize(available, expectedSize))
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrReadBlockTable, err)
 	}
@@ -642,38 +644,71 @@ func (d *Decoder) readLargestMipFromReader(
 }
 
 // hasBlockTableMagic reports whether the next bytes begin a current EDDS block table.
-func hasBlockTableMagic(r *bufio.Reader) (bool, error) {
-	magic, err := r.Peek(4)
-	if err != nil {
-		return false, err
-	}
+func hasBlockTableMagic(r *bufio.Reader, lookahead int) (bool, error) {
+	magic, err := r.Peek(lookahead)
 
-	return isBlockTableMagic(magic), nil
+	return classifyBlockTableMagic(magic, err)
 }
 
 // hasBlockTableMagic peeks at the block marker and restores the position and budget.
-func (r *limitedReadSeeker) hasBlockTableMagic() (bool, error) {
+func (r *limitedReadSeeker) hasBlockTableMagic(expectedSize int) (bool, error) {
 	position, err := r.seeker.Seek(0, io.SeekCurrent)
 	if err != nil {
 		return false, err
 	}
 
-	var magic [4]byte
+	var (
+		magic   [len(BlockMagicCOPY)]byte
+		readErr error
+	)
 
 	budget := r.remaining
-	_, readErr := io.ReadFull(r, magic[:])
-	_, seekErr := r.seeker.Seek(position, io.SeekStart)
+	lookahead := blockTableLookaheadSize(budget, expectedSize)
+	n := 0
+
+	// Keep EOF distinct from a source returning io.ErrUnexpectedEOF.
+	for n < lookahead && readErr == nil {
+		read, err := r.Read(magic[n:lookahead])
+		n += read
+		readErr = err
+	}
+
+	restored, seekErr := r.seeker.Seek(position, io.SeekStart)
 	r.remaining = budget
 
-	if readErr != nil {
-		return false, readErr
+	if seekErr == nil && restored != position {
+		seekErr = fmt.Errorf("restored position %d, want %d", restored, position)
 	}
 
 	if seekErr != nil {
-		return false, seekErr
+		restoreErr := fmt.Errorf("%w: %w", ErrSeekDataStart, seekErr)
+		if readErr != nil && !errors.Is(readErr, io.EOF) {
+			return false, errors.Join(restoreErr, readErr)
+		}
+
+		return false, restoreErr
 	}
 
-	return isBlockTableMagic(magic[:]), nil
+	return classifyBlockTableMagic(magic[:n], readErr)
+}
+
+// blockTableLookaheadSize permits a short raw mip to fill the remaining budget.
+// The legacy reader will verify EOF after consuming the payload.
+func blockTableLookaheadSize(available int64, expectedSize int) int {
+	if expectedSize < len(BlockMagicCOPY) && int64(expectedSize) == available {
+		return expectedSize
+	}
+
+	return len(BlockMagicCOPY)
+}
+
+// classifyBlockTableMagic accepts a nonempty short EOF as a legacy candidate.
+func classifyBlockTableMagic(magic []byte, err error) (bool, error) {
+	if err != nil && (len(magic) == 0 || !errors.Is(err, io.EOF)) {
+		return false, err
+	}
+
+	return isBlockTableMagic(magic), nil
 }
 
 // seekToLargestBlock reports whether it verified the body size against the input's end.
