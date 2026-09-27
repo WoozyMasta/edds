@@ -539,6 +539,10 @@ func (d *blockDecompressor) decompressBlock(
 			}
 		}
 
+		if err := validateLegacyChunkStream(data, targetSize); err != nil {
+			return nil, err
+		}
+
 	case blockFramingPrefixless:
 		// The compressor returns only the chunk stream.
 	}
@@ -652,6 +656,49 @@ func (d *blockDecompressor) decompressBlock(
 	}
 
 	return target, nil
+}
+
+// validateLegacyChunkStream checks complete framing before trying to decode a single block.
+func validateLegacyChunkStream(data []byte, targetSize int) error {
+	// Each decoded chunk must produce at least one byte and at most ChunkSize.
+	minChunks := 1 + (targetSize-1)/ChunkSize
+
+	for chunks := 1; len(data) >= 4; chunks++ {
+		header := binary.LittleEndian.Uint32(data)
+		size := int(header & 0x00ffffff)
+		flags := header >> 24
+		data = data[4:]
+
+		if (flags &^ 0x80) != 0 {
+			return ErrUnknownLZ4Flags
+		}
+
+		if size == 0 || size > len(data) {
+			return ErrInvalidChunkSize
+		}
+
+		if chunks > targetSize {
+			return ErrDecodeOverrun
+		}
+
+		data = data[size:]
+
+		if (flags & 0x80) == 0 {
+			continue
+		}
+
+		if chunks < minChunks {
+			return ErrDecodedSizeMismatch
+		}
+
+		if len(data) != 0 {
+			return ErrBlockLengthMismatch
+		}
+
+		return nil
+	}
+
+	return ErrChunkStreamTruncated
 }
 
 // ensureLen returns b resized to n, allocating only when capacity is insufficient.
