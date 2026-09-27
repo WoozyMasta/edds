@@ -525,7 +525,7 @@ func readLargestMipFromBlocks(
 		return nil, 0, 0, fmt.Errorf("%w: mipmap %d: %w", ErrReadBlockBody, last, err)
 	}
 
-	decompressed, err := decompressBlock(block, expectedSize)
+	decompressed, err := decompressBlock(block, expectedSize, blockFramingTable)
 	if err != nil {
 		return nil, 0, 0, fmt.Errorf("%w: mipmap %d: %w", ErrDecompressBlock, last, err)
 	}
@@ -579,7 +579,7 @@ func (d *Decoder) readLargestMipFromBlocksInto(
 
 	d.blockData = data
 
-	decompressed, err := d.decompressor.decompressBlock(d.raw, block, expectedSize)
+	decompressed, err := d.decompressor.decompressBlock(d.raw, block, expectedSize, blockFramingTable)
 	if err != nil {
 		return nil, 0, 0, fmt.Errorf("%w: mipmap %d: %w", ErrDecompressBlock, last, err)
 	}
@@ -630,7 +630,7 @@ func (d *Decoder) readLargestMipFromReader(
 
 		d.blockData = data
 
-		decompressed, err := d.decompressor.decompressBlock(d.raw, block, expectedSize)
+		decompressed, err := d.decompressor.decompressBlock(d.raw, block, expectedSize, blockFramingTable)
 		if err != nil {
 			return nil, 0, 0, fmt.Errorf("%w: mipmap %d: %w", ErrDecompressBlock, i, err)
 		}
@@ -800,7 +800,7 @@ func readLegacySingleBlock(
 
 	block := &Block{Magic: BlockMagicLZ4, Size: size, Data: remainingData}
 
-	decompressed, err := decompressBlock(block, expectedSize)
+	decompressed, err := decompressBlock(block, expectedSize, blockFramingLegacy)
 	if err == nil {
 		return decompressed, int(header.Width), int(header.Height), nil
 	}
@@ -832,7 +832,7 @@ func (d *Decoder) readLegacySingleBlockFromReader(
 
 	block := &Block{Magic: BlockMagicLZ4, Size: size, Data: remainingData}
 
-	decompressed, err := d.decompressor.decompressBlock(d.raw, block, expectedSize)
+	decompressed, err := d.decompressor.decompressBlock(d.raw, block, expectedSize, blockFramingLegacy)
 	if err == nil {
 		d.raw = decompressed
 

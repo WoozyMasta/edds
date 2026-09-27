@@ -6,6 +6,7 @@ package edds
 
 import (
 	"bytes"
+	"encoding/binary"
 	"testing"
 )
 
@@ -27,16 +28,18 @@ func FuzzReadEDDSHeaders(f *testing.F) {
 	})
 }
 
-// FuzzDecompressBlock varies the block marker, payload, and expected output length
+// FuzzDecompressBlock varies the block marker, framing, payload, and expected output length
 // with the payload length and expected output length each capped at 64 KiB.
 func FuzzDecompressBlock(f *testing.F) {
-	f.Add(BlockMagicCOPY, []byte{}, 0)
-	f.Add(BlockMagicCOPY, []byte{1, 2, 3}, 3)
-	f.Add(BlockMagicCOPY, []byte{1, 2, 3}, 2)
-	f.Add(BlockMagicLZ4, []byte{}, 16)
-	f.Add("BAD!", []byte{1, 2, 3, 4}, 4)
+	f.Add(BlockMagicCOPY, []byte{}, 0, true)
+	f.Add(BlockMagicCOPY, []byte{1, 2, 3}, 3, true)
+	f.Add(BlockMagicCOPY, []byte{1, 2, 3}, 2, true)
+	f.Add(BlockMagicLZ4, []byte{}, 16, true)
+	f.Add("BAD!", []byte{1, 2, 3, 4}, 4, true)
 
-	raw := make([]byte, 4096)
+	const rawSize = 4096
+
+	raw := make([]byte, rawSize)
 	for i := range raw {
 		raw[i] = byte(i / 64)
 	}
@@ -49,10 +52,15 @@ func FuzzDecompressBlock(f *testing.F) {
 		chunkSize: ChunkSize,
 	})
 	if err == nil {
-		f.Add(block.Magic, block.Data, len(raw))
+		f.Add(block.Magic, block.Data, len(raw), false)
+
+		if block.Magic == BlockMagicLZ4 {
+			prefix := binary.LittleEndian.AppendUint32(nil, rawSize)
+			f.Add(block.Magic, append(prefix, block.Data...), len(raw), true)
+		}
 	}
 
-	f.Fuzz(func(t *testing.T, magic string, data []byte, expectedSize int) {
+	f.Fuzz(func(t *testing.T, magic string, data []byte, expectedSize int, table bool) {
 		if len(magic) > 16 || len(data) > 64*1024 {
 			t.Skip()
 		}
@@ -69,6 +77,11 @@ func FuzzDecompressBlock(f *testing.F) {
 
 		var decompressor blockDecompressor
 
-		_, _ = decompressor.decompressBlock(nil, block, expectedSize)
+		framing := blockFramingLegacy
+		if table {
+			framing = blockFramingTable
+		}
+
+		_, _ = decompressor.decompressBlock(nil, block, expectedSize, framing)
 	})
 }

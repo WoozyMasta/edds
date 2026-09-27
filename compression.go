@@ -28,8 +28,20 @@ const (
 	CompressionLZ4HC
 )
 
+const (
+	// blockFramingPrefixless is the chunk stream returned by the compressor.
+	blockFramingPrefixless blockFraming = iota
+	// blockFramingTable requires the raw-size prefix of an LZ4 block in a table.
+	blockFramingTable
+	// blockFramingLegacy accepts the optional raw-size prefix of a single block.
+	blockFramingLegacy
+)
+
 // CompressionMode selects how EDDS block bodies are stored.
 type CompressionMode int
+
+// blockFraming describes how a block's compressed data is framed.
+type blockFraming uint8
 
 // CompressionOptions configures EDDS block compression.
 type CompressionOptions struct {
@@ -457,20 +469,25 @@ func compressedStreamCapacity(dataLen, chunkSize int, minRatio float64) int {
 }
 
 // decompressBlock inflates an EDDS block into raw data.
-func decompressBlock(block *Block, expectedUncompressedSize int) ([]byte, error) {
+func decompressBlock(block *Block, targetSize int, framing blockFraming) ([]byte, error) {
 	var d blockDecompressor
 
-	return d.decompressBlock(nil, block, expectedUncompressedSize)
+	return d.decompressBlock(nil, block, targetSize, framing)
 }
 
 // decompressBlock inflates block into dst when possible
 // and preserves the LZ4 dictionary buffer.
-func (d *blockDecompressor) decompressBlock(dst []byte, block *Block, expectedUncompressedSize int) ([]byte, error) {
+func (d *blockDecompressor) decompressBlock(
+	dst []byte,
+	block *Block,
+	targetSize int,
+	framing blockFraming,
+) ([]byte, error) {
 	if block.Magic == BlockMagicCOPY {
-		if len(block.Data) != expectedUncompressedSize {
+		if len(block.Data) != targetSize {
 			return nil, fmt.Errorf(
 				"%w: expected %d, got %d",
-				ErrCopySizeMismatch, expectedUncompressedSize, len(block.Data),
+				ErrCopySizeMismatch, targetSize, len(block.Data),
 			)
 		}
 
@@ -484,25 +501,46 @@ func (d *blockDecompressor) decompressBlock(dst []byte, block *Block, expectedUn
 		return nil, fmt.Errorf("%w: %q", ErrUnknownBlockMagic, block.Magic)
 	}
 
-	targetSize := expectedUncompressedSize
-	if block.UncompressedSize > 0 {
-		targetSize = int(block.UncompressedSize)
-	}
-
 	if targetSize <= 0 {
 		return nil, fmt.Errorf("%w: %d", ErrInvalidTargetSize, targetSize)
 	}
 
 	data := block.Data
-	if len(data) >= 8 {
-		peek := int(binary.LittleEndian.Uint32(data[:4]))
-		c0 := int(data[4]) | (int(data[5]) << 8) | (int(data[6]) << 16)
-		// Some legacy writers include the uncompressed size in the block payload.
-		// New files keep it outside Block.Data via writeBlockData.
-		if (peek == expectedUncompressedSize || peek == targetSize) && c0 > 0 && c0 < (1<<20) {
-			targetSize = peek
-			data = data[4:]
+
+	switch framing {
+	case blockFramingTable:
+		if len(data) < 4 {
+			return nil, fmt.Errorf(
+				"%w: LZ4 size prefix needs 4 bytes, have %d",
+				ErrChunkStreamTruncated, len(data),
+			)
 		}
+
+		size := binary.LittleEndian.Uint32(data[:4])
+		if size == 0 {
+			return nil, fmt.Errorf("%w: LZ4 size prefix is zero", ErrInvalidTargetSize)
+		}
+
+		if int64(size) != int64(targetSize) {
+			return nil, fmt.Errorf(
+				"%w: expected %d, LZ4 size prefix %d",
+				ErrDecodedSizeMismatch, targetSize, size,
+			)
+		}
+
+		data = data[4:]
+
+	case blockFramingLegacy:
+		// Prefer a prefix when the size matches and the existing chunk probe recognizes it.
+		if len(data) >= 8 && int64(binary.LittleEndian.Uint32(data[:4])) == int64(targetSize) {
+			c0 := int(data[4]) | (int(data[5]) << 8) | (int(data[6]) << 16)
+			if c0 > 0 && c0 < (1<<20) {
+				data = data[4:]
+			}
+		}
+
+	case blockFramingPrefixless:
+		// The compressor returns only the chunk stream.
 	}
 
 	const dictCap = 64 * 1024
@@ -571,6 +609,10 @@ func (d *blockDecompressor) decompressBlock(dst []byte, block *Block, expectedUn
 		n, err := lz4.UncompressBlockWithDict(compressed, dst, dict[:dictSize])
 		if err != nil {
 			return nil, fmt.Errorf("%w: %w", ErrLZ4Decode, err)
+		}
+
+		if n <= 0 {
+			return nil, fmt.Errorf("%w: LZ4 chunk produced no output", ErrDecodedSizeMismatch)
 		}
 
 		outIdx += n

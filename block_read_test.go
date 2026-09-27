@@ -145,18 +145,19 @@ func TestDecompressRejectsFramingBeforeAllocating(t *testing.T) {
 	t.Parallel()
 
 	for _, tc := range []struct {
-		data string
-		want error
+		data    string
+		want    error
+		framing blockFraming
 	}{
 		{data: "\x01\x00", want: ErrChunkStreamTruncated},
-		{data: "\x00\x00\x10\x00\x02\x00\x00\x80\x00", want: ErrInvalidChunkSize},
+		{data: "\x00\x00\x10\x00\x02\x00\x00\x80\x00", want: ErrInvalidChunkSize, framing: blockFramingTable},
 		{data: "\x01\x00\x00\x81\x00", want: ErrUnknownLZ4Flags},
 		{data: "\x01\x00\x00\x00\x00", want: ErrChunkStreamTruncated},
 		{data: "\x01\x00\x00\x80\x00", want: ErrDecodedSizeMismatch},
 	} {
 		var decoder blockDecompressor
 
-		_, err := decoder.decompressBlock(nil, &Block{Magic: BlockMagicLZ4, Data: []byte(tc.data)}, 1<<20)
+		_, err := decoder.decompressBlock(nil, &Block{Magic: BlockMagicLZ4, Data: []byte(tc.data)}, 1<<20, tc.framing)
 		if !errors.Is(err, tc.want) || cap(decoder.dict) != 0 {
 			t.Errorf("framing %x: error = %v, want %v, dictionary cap = %d",
 				tc.data, err, tc.want, cap(decoder.dict))

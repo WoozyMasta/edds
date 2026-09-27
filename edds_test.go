@@ -74,7 +74,7 @@ func TestCompressRoundTrip(t *testing.T) {
 
 			var decompressor blockDecompressor
 
-			out, err := decompressor.decompressBlock(nil, block, len(data))
+			out, err := decompressor.decompressBlock(nil, block, len(data), blockFramingPrefixless)
 			if err != nil {
 				t.Fatalf("decompressBlock: %v", err)
 			}
@@ -169,7 +169,7 @@ func TestLZ4RollingDictionary(t *testing.T) {
 	want := append([]byte(literals), bytes.Repeat([]byte{'F'}, matchBytes)...)
 	want = append(want, "tail1midpoint9ABCDEF12345"...)
 
-	got, err := decompressBlock(&Block{Magic: BlockMagicLZ4, Data: chunks}, len(want))
+	got, err := decompressBlock(&Block{Magic: BlockMagicLZ4, Data: chunks}, len(want), blockFramingPrefixless)
 	if err != nil {
 		t.Fatalf("decode rolling dictionary fixture: %v", err)
 	}
@@ -215,6 +215,8 @@ func TestDependentLZ4FramingErrors(t *testing.T) {
 	badFlags := bytes.Clone(chunks)
 	badFlags[len(first)+3] |= 1
 
+	noProgress := append(makeLZ4FixtureChunk(t, []byte{0}, 0), chunks...)
+
 	for _, tc := range []struct {
 		name string
 		data []byte
@@ -224,6 +226,7 @@ func TestDependentLZ4FramingErrors(t *testing.T) {
 		{name: "missing-final", data: missingFinal, size: 20, want: ErrChunkStreamTruncated},
 		{name: "early-final", data: earlyFinal, size: 20, want: ErrDecodedSizeMismatch},
 		{name: "unknown-flags", data: badFlags, size: 20, want: ErrUnknownLZ4Flags},
+		{name: "empty-chunk-output", data: noProgress, size: 20, want: ErrDecodedSizeMismatch},
 		{name: "partial-header", data: chunks[:len(first)+3], size: 20, want: ErrChunkStreamTruncated},
 		{name: "truncated-payload", data: chunks[:len(chunks)-1], size: 20, want: ErrInvalidChunkSize},
 		{name: "trailing-data", data: append(bytes.Clone(chunks), 0), size: 20, want: ErrBlockLengthMismatch},
@@ -232,7 +235,7 @@ func TestDependentLZ4FramingErrors(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			_, err := decompressBlock(&Block{Magic: BlockMagicLZ4, Data: tc.data}, tc.size)
+			_, err := decompressBlock(&Block{Magic: BlockMagicLZ4, Data: tc.data}, tc.size, blockFramingPrefixless)
 			if !errors.Is(err, tc.want) {
 				t.Fatalf("decode fixture = %v, want %v", err, tc.want)
 			}
@@ -621,6 +624,28 @@ func TestCurrentBlockTableErrorsDoNotFallbackToLegacy(t *testing.T) {
 
 	_, err = Read(path)
 	assertCurrentBlockTableError(t, err)
+
+	t.Run("missing-lz4-size-prefix", func(t *testing.T) {
+		t.Parallel()
+
+		first, last := dependentLZ4FixtureChunks(t)
+		chunks := bytes.Join([][]byte{first, last}, nil)
+		data := makeLZ4FixtureDDS(t, 5, chunks, true)
+
+		const bodyOffset = 4 + bcn.DDSHeaderSize + 8
+
+		// Keep the table, but store the prefixless chunk stream as its body.
+		binary.LittleEndian.PutUint32(data[bodyOffset-4:bodyOffset], lz4FixtureSize(t, len(chunks)))
+
+		data = append(data[:bodyOffset], data[bodyOffset+4:]...)
+
+		_, err := Decode(bytes.NewReader(data))
+		assertCurrentBlockTableError(t, err)
+
+		if !errors.Is(err, ErrDecodedSizeMismatch) {
+			t.Fatalf("error = %v, want ErrDecodedSizeMismatch", err)
+		}
+	})
 }
 
 // TestWriteWithFormatAndOptions checks that the config reader recovers dimensions from a DXT5 file.
