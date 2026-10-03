@@ -171,9 +171,20 @@ func expectedDataLengthChecked(format bcn.Format, width, height int) (int, error
 		return 0, ErrSizeOverflow
 	}
 
-	w := uint64(width)
-	h := uint64(height)
+	size, err := expectedDataLength(format, uint64(width), uint64(height))
+	if err != nil {
+		return 0, err
+	}
 
+	if size > uint64(maxInt) {
+		return 0, ErrSizeOverflow
+	}
+
+	return int(size), nil
+}
+
+// expectedDataLength calculates the raw payload size before narrowing it to a caller's limit.
+func expectedDataLength(format bcn.Format, w, h uint64) (uint64, error) {
 	var size uint64
 
 	switch format {
@@ -196,11 +207,11 @@ func expectedDataLengthChecked(format bcn.Format, width, height int) (int, error
 		return 0, ErrInvalidFormat
 	}
 
-	if size == 0 || size > uint64(maxInt) {
+	if size == 0 {
 		return 0, ErrSizeOverflow
 	}
 
-	return int(size), nil
+	return size, nil
 }
 
 // checkedDataLength returns a positive byte length or zero on uint64 overflow.
@@ -247,14 +258,24 @@ func makeDDSHeader(width, height, mipMapCount uint32, format bcn.Format) (*bcn.D
 		caps |= bcn.DDSCapsComplex | bcn.DDSCapsMipmap
 	}
 
-	var pitch uint32
+	var pitchOrLinearSize uint32
 
 	if pixelFormat.Flags == bcn.DDSPFFourCC {
 		flags |= bcn.DDSFlagLinearSize
+
+		size, err := expectedDataLength(format, uint64(width), uint64(height))
+		if err != nil {
+			return nil, fmt.Errorf("DDS linear size for %dx%d: %w", width, height, err)
+		}
+
+		pitchOrLinearSize, err = u32FromUint64(size)
+		if err != nil {
+			return nil, fmt.Errorf("DDS linear size for %dx%d: %w", width, height, err)
+		}
 	} else {
 		flags |= bcn.DDSFlagPitch
 
-		pitch, err = u32FromUint64(uint64(width) * 4)
+		pitchOrLinearSize, err = u32FromUint64(uint64(width) * 4)
 		if err != nil {
 			return nil, fmt.Errorf("DDS row pitch for width %d: %w", width, err)
 		}
@@ -265,7 +286,7 @@ func makeDDSHeader(width, height, mipMapCount uint32, format bcn.Format) (*bcn.D
 		Flags:             flags,
 		Height:            height,
 		Width:             width,
-		PitchOrLinearSize: pitch,
+		PitchOrLinearSize: pitchOrLinearSize,
 		Depth:             1,
 		MipMapCount:       mipMapCount,
 		Reserved1:         enfusionReserved1(),

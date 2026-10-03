@@ -278,6 +278,7 @@ func TestDDSHeaderPitchBounds(t *testing.T) {
 			name:   "bc3-linear-size",
 			format: bcn.FormatDXT5,
 			width:  5,
+			pitch:  32,
 			flag:   bcn.DDSFlagLinearSize,
 		},
 		{
