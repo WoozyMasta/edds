@@ -292,6 +292,39 @@ func TestCompressionRatioOptions(t *testing.T) {
 			t.Errorf("normalized ratio %g = %g, want %g", tc.ratio, options.minRatio, tc.want)
 		}
 	}
+
+	t.Run("LZ4 stream size", func(t *testing.T) {
+		t.Parallel()
+
+		if got := compressedStreamCapacity(maxInt, 1, math.MaxFloat64); got != maxInt32-4 {
+			t.Errorf("capacity at MaxInt = %d, want %d", got, maxInt32-4)
+		}
+
+		want := (maxInt32/ChunkSize + 1) * 5
+		if got := compressedStreamCapacity(maxInt32, ChunkSize, math.MaxFloat64); got != want {
+			t.Errorf("capacity at MaxInt32 = %d, want %d", got, want)
+		}
+
+		const dataLen, ratio = 2*ChunkSize + 17, 3.0
+
+		var reference int
+
+		for i := 0; i < dataLen; i += ChunkSize {
+			reference += int(float64(min(ChunkSize, dataLen-i))/ratio) + 5
+		}
+
+		if got := compressedStreamCapacity(dataLen, ChunkSize, ratio); got != reference {
+			t.Errorf("rounded capacity = %d, want %d", got, reference)
+		}
+
+		if err := validateCompressedChunk(maxInt32-9, 1); err != nil {
+			t.Errorf("chunk at the signed size limit: %v", err)
+		}
+
+		if err := validateCompressedChunk(maxInt32-8, 1); !errors.Is(err, ErrCompressedDataTooLarge) {
+			t.Errorf("chunk over the signed size limit: %v", err)
+		}
+	})
 }
 
 // TestInvalidWriteOptionsAreRejectedBeforeIO checks that invalid options leave input and output untouched.

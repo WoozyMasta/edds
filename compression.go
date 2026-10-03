@@ -15,6 +15,13 @@ import (
 const (
 	// ChunkSize is the Enfusion chunk size for LZ4 streams.
 	ChunkSize = 64 * 1024
+
+	// lz4SizePrefixBytes stores the raw mip size before the chunk stream.
+	lz4SizePrefixBytes = 4
+	// lz4ChunkHeaderBytes stores the compressed chunk size and flags.
+	lz4ChunkHeaderBytes = 4
+	// maxCompressedStreamBytes leaves room for the prefix in the signed block size.
+	maxCompressedStreamBytes = maxInt32 - lz4SizePrefixBytes
 )
 
 const (
@@ -243,11 +250,11 @@ func compressBlockWithOptions(data []byte, opts normalizedCompressionOptions) (*
 		return copyBlock(data)
 	}
 
-	compressedData := make([]byte, 0, compressedStreamCapacity(len(data), opts.chunkSize, opts.minRatio))
 	maxCompressedSize := lz4.CompressBlockBound(opts.chunkSize)
 	compressBuf := make([]byte, maxCompressedSize)
 
 	var (
+		compressedData []byte
 		fastCompressor lz4.Compressor
 		hcCompressor   *lz4.CompressorHC
 	)
@@ -256,8 +263,8 @@ func compressBlockWithOptions(data []byte, opts normalizedCompressionOptions) (*
 		hcCompressor = &lz4.CompressorHC{Level: opts.hcLevel}
 	}
 
-	for i := 0; i < len(data); i += opts.chunkSize {
-		end := min(i+opts.chunkSize, len(data))
+	for i := 0; i < len(data); {
+		end := i + min(opts.chunkSize, len(data)-i)
 		srcChunk := data[i:end]
 		isLast := end == len(data)
 
@@ -286,8 +293,13 @@ func compressBlockWithOptions(data []byte, opts normalizedCompressionOptions) (*
 			return copyBlock(data)
 		}
 
-		if cn > 0x7FFFFF {
-			return nil, fmt.Errorf("%w: %d", ErrChunkTooLarge, cn)
+		if err := validateCompressedChunk(len(compressedData), cn); err != nil {
+			return nil, err
+		}
+
+		if i == 0 {
+			// A block that falls back at the first chunk needs no stream buffer.
+			compressedData = make([]byte, 0, compressedStreamCapacity(len(data), opts.chunkSize, opts.minRatio))
 		}
 
 		// EDDS stores each LZ4 chunk as a 24-bit compressed size plus flags.
@@ -299,18 +311,15 @@ func compressBlockWithOptions(data []byte, opts normalizedCompressionOptions) (*
 		}
 
 		compressedData = append(compressedData, compressBuf[:cn]...)
+		i = end
 	}
 
-	totalOverhead := 4 + len(compressedData)
-	if totalOverhead > maxInt32 {
-		return nil, fmt.Errorf("%w: %d bytes", ErrCompressedDataTooLarge, totalOverhead)
-	}
-
-	if float64(len(data))/float64(totalOverhead) < opts.minRatio {
+	storedSize := lz4SizePrefixBytes + len(compressedData)
+	if float64(len(data))/float64(storedSize) < opts.minRatio {
 		return copyBlock(data)
 	}
 
-	size, err := i32FromInt(totalOverhead)
+	size, err := i32FromInt(storedSize)
 	if err != nil {
 		return nil, err
 	}
@@ -351,13 +360,7 @@ func (c *blockCompressor) compressBlock(dst, data []byte, opts normalizedCompres
 		return block, dst, err
 	}
 
-	// Reserve for the expected stream size, not the LZ4 upper bound.
-	// If compression later fails the ratio check, dst is retained for reuse.
-	if cap(dst) < compressedStreamCapacity(len(data), opts.chunkSize, opts.minRatio) {
-		dst = make([]byte, 0, compressedStreamCapacity(len(data), opts.chunkSize, opts.minRatio))
-	} else {
-		dst = dst[:0]
-	}
+	dst = dst[:0]
 
 	maxCompressedSize := lz4.CompressBlockBound(opts.chunkSize)
 	if cap(c.compressBuf) < maxCompressedSize {
@@ -375,8 +378,8 @@ func (c *blockCompressor) compressBlock(dst, data []byte, opts normalizedCompres
 		hcCompressor = &lz4.CompressorHC{Level: opts.hcLevel}
 	}
 
-	for i := 0; i < len(data); i += opts.chunkSize {
-		end := min(i+opts.chunkSize, len(data))
+	for i := 0; i < len(data); {
+		end := i + min(opts.chunkSize, len(data)-i)
 		srcChunk := data[i:end]
 		isLast := end == len(data)
 
@@ -407,8 +410,15 @@ func (c *blockCompressor) compressBlock(dst, data []byte, opts normalizedCompres
 			return block, dst, err
 		}
 
-		if cn > 0x7FFFFF {
-			return nil, dst, fmt.Errorf("%w: %d", ErrChunkTooLarge, cn)
+		if err := validateCompressedChunk(len(dst), cn); err != nil {
+			return nil, dst, err
+		}
+
+		if i == 0 {
+			capacity := compressedStreamCapacity(len(data), opts.chunkSize, opts.minRatio)
+			if cap(dst) < capacity {
+				dst = make([]byte, 0, capacity)
+			}
 		}
 
 		// EDDS stores each LZ4 chunk as a 24-bit compressed size plus flags.
@@ -420,20 +430,17 @@ func (c *blockCompressor) compressBlock(dst, data []byte, opts normalizedCompres
 		}
 
 		dst = append(dst, compressBuf[:cn]...)
+		i = end
 	}
 
-	totalOverhead := 4 + len(dst)
-	if totalOverhead > maxInt32 {
-		return nil, dst, fmt.Errorf("%w: %d bytes", ErrCompressedDataTooLarge, totalOverhead)
-	}
-
-	if float64(len(data))/float64(totalOverhead) < opts.minRatio {
+	storedSize := lz4SizePrefixBytes + len(dst)
+	if float64(len(data))/float64(storedSize) < opts.minRatio {
 		block, err := copyBlock(data)
 
 		return block, dst, err
 	}
 
-	size, err := i32FromInt(totalOverhead)
+	size, err := i32FromInt(storedSize)
 	if err != nil {
 		return nil, dst, err
 	}
@@ -453,19 +460,39 @@ func compressedStreamCapacity(dataLen, chunkSize int, minRatio float64) int {
 	}
 
 	targetRatio := max(minRatio, 2.0)
+	limit := min(dataLen, maxCompressedStreamBytes)
+	chunks, tail := dataLen/chunkSize, dataLen%chunkSize
+	fullChunk := int(float64(chunkSize)/targetRatio) + lz4ChunkHeaderBytes + 1
 
-	var capacity int
-
-	for i := 0; i < dataLen; i += chunkSize {
-		chunkLen := min(chunkSize, dataLen-i)
-		capacity += int(float64(chunkLen)/targetRatio) + 5
+	// Bound the product before multiplication, even when dataLen is MaxInt.
+	if chunks > limit/fullChunk {
+		return limit
 	}
 
-	if capacity > dataLen {
-		return dataLen
+	capacity := chunks * fullChunk
+
+	if tail > 0 {
+		tailCapacity := int(float64(tail)/targetRatio) + lz4ChunkHeaderBytes + 1
+		capacity += min(tailCapacity, limit-capacity)
 	}
 
 	return capacity
+}
+
+// validateCompressedChunk checks the chunk and prefixed block size before the stream grows.
+func validateCompressedChunk(streamSize, chunkSize int) error {
+	if chunkSize > 0x7fffff {
+		return fmt.Errorf("%w: %d", ErrChunkTooLarge, chunkSize)
+	}
+
+	if streamSize > maxCompressedStreamBytes-lz4ChunkHeaderBytes-chunkSize {
+		return fmt.Errorf(
+			"%w: %d stream bytes and %d chunk bytes plus framing",
+			ErrCompressedDataTooLarge, streamSize, chunkSize,
+		)
+	}
+
+	return nil
 }
 
 // decompressBlock inflates an EDDS block into raw data.
