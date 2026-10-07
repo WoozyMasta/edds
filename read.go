@@ -14,6 +14,7 @@ import (
 	"io"
 	"math/bits"
 	"os"
+	"sync"
 
 	"github.com/woozymasta/bcn"
 )
@@ -52,6 +53,22 @@ const (
 	// maxConsecutiveEmptyReads bounds retries when an input returns neither data nor an error.
 	maxConsecutiveEmptyReads = 100
 )
+
+// ddsStraightAlpha lazily builds a conversion table indexed by alpha and stored RGB sample.
+var ddsStraightAlpha = sync.OnceValue(func() *[256][256]uint8 {
+	colors := new([256][256]uint8)
+
+	// Zero alpha clears RGB. Opaque pixels bypass the table.
+	for alpha := 1; alpha < len(colors)-1; alpha++ {
+		for sample := range colors[alpha] {
+			// BC interpolation can produce a color sample larger than alpha.
+			straight := (sample*255 + alpha/2) / alpha
+			colors[alpha][sample] = uint8(min(255, straight)) // #nosec G115 -- Clamped to [0, 255].
+		}
+	}
+
+	return colors
+})
 
 // ReadOptions configures EDDS reading (e.g. BCn decode workers).
 type ReadOptions struct {
@@ -260,6 +277,8 @@ func ReadWithOptions(path string, opts *ReadOptions) (image.Image, error) {
 		return nil, fmt.Errorf("%w: %w", ErrDecodeImage, err)
 	}
 
+	unpremultiplyDDS(rgbaData.Pix, header.PixelFormat)
+
 	return rgbaData, nil
 }
 
@@ -407,7 +426,7 @@ func (d *Decoder) decodeReadSeeker(r *limitedReadSeeker, opts *ReadOptions, limi
 		return nil, err
 	}
 
-	return d.decodePayload(mipData, mipWidth, mipHeight, format, opts)
+	return d.decodePayload(mipData, mipWidth, mipHeight, format, header, opts)
 }
 
 // decodeStream decodes a non-seekable EDDS stream without buffering the whole input.
@@ -439,7 +458,7 @@ func (d *Decoder) decodeStream(input *limitedReader, opts *ReadOptions, limits r
 			return nil, err
 		}
 
-		return d.decodePayload(mipData, mipWidth, mipHeight, format, opts)
+		return d.decodePayload(mipData, mipWidth, mipHeight, format, header, opts)
 	}
 
 	mipMapCount, err := readMipMapCount(header, limits)
@@ -463,7 +482,7 @@ func (d *Decoder) decodeStream(input *limitedReader, opts *ReadOptions, limits r
 		return nil, err
 	}
 
-	return d.decodePayload(mipData, mipWidth, mipHeight, format, opts)
+	return d.decodePayload(mipData, mipWidth, mipHeight, format, header, opts)
 }
 
 // decodePayload converts the selected EDDS mip payload into an NRGBA image.
@@ -471,6 +490,7 @@ func (d *Decoder) decodePayload(
 	mipData []byte,
 	mipWidth, mipHeight int,
 	format bcn.Format,
+	header *bcn.DDSHeader,
 	opts *ReadOptions,
 ) (image.Image, error) {
 	decOpts := (*bcn.DecodeOptions)(nil)
@@ -485,9 +505,33 @@ func (d *Decoder) decodePayload(
 		return nil, fmt.Errorf("%w: %w", ErrDecodeImage, err)
 	}
 
+	unpremultiplyDDS(rgbaData.Pix, header.PixelFormat)
+
 	d.img = rgbaData
 
 	return rgbaData, nil
+}
+
+// unpremultiplyDDS converts DXT2 and DXT4 pixels to straight alpha in place.
+func unpremultiplyDDS(pix []byte, pf bcn.DDSPixelFormat) {
+	if pf.Flags&bcn.DDSPFFourCC == 0 ||
+		(pf.FourCC != makeFourCC('D', 'X', 'T', '2') && pf.FourCC != makeFourCC('D', 'X', 'T', '4')) {
+		return
+	}
+
+	colors := ddsStraightAlpha()
+
+	for ; len(pix) >= 4; pix = pix[4:] {
+		pixel := pix[:4]
+		if pixel[3] == 255 {
+			continue
+		}
+
+		samples := &colors[pixel[3]]
+		pixel[0] = samples[pixel[0]]
+		pixel[1] = samples[pixel[1]]
+		pixel[2] = samples[pixel[2]]
+	}
 }
 
 // readLargestMipFromBlocks reads the largest mipmap from the blocks.

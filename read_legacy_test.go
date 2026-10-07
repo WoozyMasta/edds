@@ -30,7 +30,7 @@ func (r *legacyRestoreSeeker) Seek(offset int64, whence int) (int64, error) {
 	return r.Reader.Seek(offset, whence)
 }
 
-// TestReadLegacyRawPayloads checks one- to three-byte payloads in DDS and DDS+DX10.
+// TestReadLegacyRawPayloads checks pixels from short DDS and DDS+DX10 payloads.
 func TestReadLegacyRawPayloads(t *testing.T) {
 	t.Parallel()
 
@@ -107,6 +107,21 @@ func TestReadLegacyRawPayloads(t *testing.T) {
 			body: "\x00\x8f",
 			dxgi: 115,
 			want: []color.NRGBA{{R: 255, A: 136}},
+		},
+		{
+			name:  "dxt4",
+			body:  "\x11\x88\x31\x0e\x00\x00\x00\x00\x08\x44\x00\x00\x00\x00\x00\x00",
+			width: 4,
+			pixelFormat: bcn.DDSPixelFormat{
+				Flags:  bcn.DDSPFFourCC,
+				FourCC: makeFourCC('D', 'X', 'T', '4'),
+			},
+			want: []color.NRGBA{
+				{R: 124, G: 244, B: 124, A: 136},
+				{},
+				{R: 255, G: 255, B: 255, A: 17},
+				{R: 66, G: 130, B: 66, A: 255},
+			},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
