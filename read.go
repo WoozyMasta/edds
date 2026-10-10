@@ -110,6 +110,13 @@ type readLimits struct {
 	maxInputBytes   int64  // maximum input bytes relative to the start of decoding
 }
 
+// mipPayload holds the validated header and raw bytes of the largest mip.
+type mipPayload struct {
+	header *bcn.DDSHeader // validated texture dimensions and pixel format
+	data   []byte         // largest mip bytes after container decompression
+	format bcn.Format     // pixel format used by the BCN decoder
+}
+
 // limitedReader tracks input bytes and permits an EOF probe only for legacy payloads.
 type limitedReader struct {
 	r         io.Reader // source reader
@@ -227,59 +234,19 @@ func ReadWithOptions(path string, opts *ReadOptions) (image.Image, error) {
 		return nil, err
 	}
 
-	r := newLimitedReadSeeker(f, limits.maxInputBytes)
+	var decoder Decoder
 
-	header, dx10, err := readEDDSHeaders(r)
+	payload, err := decoder.readMip(f, limits)
 	if err != nil {
 		return nil, err
 	}
 
-	format, expectedSize, err := validateReadTexture(header, dx10, limits)
+	img, err := decodePayload(nil, payload, opts)
 	if err != nil {
 		return nil, err
 	}
 
-	hasBlockTable, err := r.hasBlockTableMagic(expectedSize)
-	if err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrReadBlockTable, err)
-	}
-
-	var (
-		mipData             []byte
-		mipWidth, mipHeight int
-	)
-
-	if hasBlockTable {
-		mipMapCount, countErr := readMipMapCount(header, limits)
-		if countErr != nil {
-			return nil, countErr
-		}
-
-		mipData, mipWidth, mipHeight, err = readLargestMipFromBlocks(
-			r, header, format, expectedSize, mipMapCount, limits,
-		)
-	} else {
-		r.probeEOF = true
-		mipData, mipWidth, mipHeight, err = readLegacySingleBlock(r, header, expectedSize, limits)
-	}
-
-	if err != nil {
-		return nil, err
-	}
-
-	decOpts := (*bcn.DecodeOptions)(nil)
-	if opts != nil {
-		decOpts = opts.DecodeOptions
-	}
-
-	rgbaData, err := bcn.DecodeImageWithOptions(mipData, mipWidth, mipHeight, format, decOpts)
-	if err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrDecodeImage, err)
-	}
-
-	unpremultiplyDDS(rgbaData.Pix, header.PixelFormat)
-
-	return rgbaData, nil
+	return img, nil
 }
 
 // NewDecoder returns a ready-to-use Decoder.
@@ -301,11 +268,19 @@ func (d *Decoder) DecodeWithOptions(r io.Reader, opts *ReadOptions) (image.Image
 		return nil, err
 	}
 
-	if rs, ok := r.(io.ReadSeeker); ok {
-		return d.decodeReadSeeker(newLimitedReadSeeker(rs, limits.maxInputBytes), opts, limits)
+	payload, err := d.readMip(r, limits)
+	if err != nil {
+		return nil, err
 	}
 
-	return d.decodeStream(&limitedReader{r: r, remaining: limits.maxInputBytes}, opts, limits)
+	img, err := decodePayload(d.img, payload, opts)
+	if err != nil {
+		return nil, err
+	}
+
+	d.img = img
+
+	return img, nil
 }
 
 // newLimitedReadSeeker tracks the budget from the input's current position.
@@ -386,130 +361,133 @@ func normalizeReadLimits(opts *ReadOptions) (readLimits, error) {
 	return limits, nil
 }
 
-// decodeReadSeeker decodes an EDDS stream with bounded lookahead and body skips.
-func (d *Decoder) decodeReadSeeker(r *limitedReadSeeker, opts *ReadOptions, limits readLimits) (image.Image, error) {
-	header, dx10, err := readEDDSHeaders(r)
-	if err != nil {
-		return nil, err
-	}
-
-	format, expectedSize, err := validateReadTexture(header, dx10, limits)
-	if err != nil {
-		return nil, err
-	}
-
-	hasBlockTable, err := r.hasBlockTableMagic(expectedSize)
-	if err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrReadBlockTable, err)
-	}
-
+// readMip reads the largest mip with the file or stream's bounded transport.
+func (d *Decoder) readMip(r io.Reader, limits readLimits) (mipPayload, error) {
 	var (
-		mipData             []byte
-		mipWidth, mipHeight int
+		input    *limitedReader
+		seeker   *limitedReadSeeker
+		buffered *bufio.Reader
 	)
 
-	if hasBlockTable {
-		mipMapCount, countErr := readMipMapCount(header, limits)
-		if countErr != nil {
-			return nil, countErr
-		}
-
-		mipData, mipWidth, mipHeight, err = d.readLargestMipFromBlocks(
-			r, header, format, expectedSize, mipMapCount, limits,
-		)
+	if rs, ok := r.(io.ReadSeeker); ok {
+		seeker = newLimitedReadSeeker(rs, limits.maxInputBytes)
+		input = &seeker.limitedReader
+		r = seeker
 	} else {
-		r.probeEOF = true
-		mipData, mipWidth, mipHeight, err = d.readLegacySingleBlockFromReader(r, header, expectedSize, limits)
+		input = &limitedReader{r: r, remaining: limits.maxInputBytes}
+		buffered = bufio.NewReader(input)
+		r = buffered
 	}
-
-	if err != nil {
-		return nil, err
-	}
-
-	return d.decodePayload(mipData, mipWidth, mipHeight, format, header, opts)
-}
-
-// decodeStream decodes a non-seekable EDDS stream without buffering the whole input.
-func (d *Decoder) decodeStream(input *limitedReader, opts *ReadOptions, limits readLimits) (image.Image, error) {
-	r := bufio.NewReader(input)
 
 	header, dx10, err := readEDDSHeaders(r)
 	if err != nil {
-		return nil, err
+		return mipPayload{}, err
 	}
 
 	format, expectedSize, err := validateReadTexture(header, dx10, limits)
 	if err != nil {
-		return nil, err
+		return mipPayload{}, err
 	}
 
-	available := input.remaining + int64(r.Buffered())
+	var hasBlockTable bool
 
-	hasBlockTable, err := hasBlockTableMagic(r, blockTableLookaheadSize(available, expectedSize))
+	if seeker != nil {
+		hasBlockTable, err = seeker.hasBlockTableMagic(expectedSize)
+	} else {
+		available := input.remaining + int64(buffered.Buffered())
+		hasBlockTable, err = hasBlockTableMagic(buffered, blockTableLookaheadSize(available, expectedSize))
+	}
+
 	if err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrReadBlockTable, err)
+		return mipPayload{}, fmt.Errorf("%w: %w", ErrReadBlockTable, err)
 	}
 
 	if !hasBlockTable {
 		input.probeEOF = true
 
-		mipData, mipWidth, mipHeight, err := d.readLegacySingleBlockFromReader(r, header, expectedSize, limits)
+		mipData, err := d.readLegacySingleBlock(r, expectedSize, limits)
 		if err != nil {
-			return nil, err
+			return mipPayload{}, err
 		}
 
-		return d.decodePayload(mipData, mipWidth, mipHeight, format, header, opts)
+		return mipPayload{header: header, data: mipData, format: format}, nil
 	}
 
 	mipMapCount, err := readMipMapCount(header, limits)
 	if err != nil {
-		return nil, err
+		return mipPayload{}, err
 	}
 
-	table, err := readBlockTable(r, mipMapCount)
+	table, err := readBlockTableInto(d.blockTable, r, mipMapCount)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrReadBlockTable, err)
+		return mipPayload{}, fmt.Errorf("%w: %w", ErrReadBlockTable, err)
 	}
 
-	// Buffered bytes have been charged to the source even though the body has not consumed them.
-	bodyBudget := input.remaining + int64(r.Buffered())
-	if _, err := validateBlockTable(table, header, format, expectedSize, bodyBudget, limits); err != nil {
-		return nil, err
+	d.blockTable = table
+	bodyBudget := input.remaining
+
+	if buffered != nil {
+		// Read-ahead bytes count toward the budget before being consumed by the body.
+		bodyBudget += int64(buffered.Buffered())
 	}
 
-	mipData, mipWidth, mipHeight, err := d.readLargestMipFromReader(r, header, expectedSize, table)
+	storedBytes, err := validateBlockTable(table, header, format, expectedSize, bodyBudget, limits)
 	if err != nil {
-		return nil, err
+		return mipPayload{}, err
 	}
 
-	return d.decodePayload(mipData, mipWidth, mipHeight, format, header, opts)
+	last := len(table) - 1
+
+	var sizeVerified bool
+
+	if seeker != nil {
+		sizeVerified, err = seeker.seekToLargestBlock(storedBytes, int64(table[last].Size))
+		if err != nil {
+			return mipPayload{}, err
+		}
+	} else {
+		for i, entry := range table[:last] {
+			if err := discardBlockBody(r, int64(entry.Size)); err != nil {
+				return mipPayload{}, fmt.Errorf("%w: mipmap %d: %w", ErrSkipBlockBody, i, err)
+			}
+		}
+	}
+
+	mipData, err := d.readLargestMipBlock(r, table[last], last, expectedSize, sizeVerified)
+	if err != nil {
+		return mipPayload{}, err
+	}
+
+	return mipPayload{header: header, data: mipData, format: format}, nil
 }
 
 // decodePayload converts the selected EDDS mip payload into an NRGBA image.
-func (d *Decoder) decodePayload(
-	mipData []byte,
-	mipWidth, mipHeight int,
-	format bcn.Format,
-	header *bcn.DDSHeader,
-	opts *ReadOptions,
-) (image.Image, error) {
+func decodePayload(dst *image.NRGBA, payload mipPayload, opts *ReadOptions) (*image.NRGBA, error) {
 	decOpts := (*bcn.DecodeOptions)(nil)
 	if opts != nil {
 		decOpts = opts.DecodeOptions
 	}
 
-	rgbaData, err := bcn.DecodeImageInto(
-		d.img, mipData, mipWidth, mipHeight, format, decOpts,
+	width, height := int(payload.header.Width), int(payload.header.Height)
+
+	var (
+		img *image.NRGBA
+		err error
 	)
+
+	if dst == nil {
+		img, err = bcn.DecodeImageWithOptions(payload.data, width, height, payload.format, decOpts)
+	} else {
+		img, err = bcn.DecodeImageInto(dst, payload.data, width, height, payload.format, decOpts)
+	}
+
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrDecodeImage, err)
 	}
 
-	unpremultiplyDDS(rgbaData.Pix, header.PixelFormat)
+	unpremultiplyDDS(img.Pix, payload.header.PixelFormat)
 
-	d.img = rgbaData
-
-	return rgbaData, nil
+	return img, nil
 }
 
 // unpremultiplyDDS converts DXT2 and DXT4 pixels to straight alpha in place.
@@ -534,157 +512,34 @@ func unpremultiplyDDS(pix []byte, pf bcn.DDSPixelFormat) {
 	}
 }
 
-// readLargestMipFromBlocks reads the largest mipmap from the blocks.
-func readLargestMipFromBlocks(
-	r *limitedReadSeeker,
-	header *bcn.DDSHeader,
-	format bcn.Format,
-	expectedSize int,
-	mipMapCount uint32,
-	limits readLimits,
-) ([]byte, int, int, error) {
-	if mipMapCount == 0 {
-		mipMapCount = 1
-	}
-
-	table, err := readBlockTable(r, mipMapCount)
+// readLargestMipBlock reads and decompresses the selected table entry.
+func (d *Decoder) readLargestMipBlock(
+	r io.Reader,
+	entry blockHeader,
+	index, expectedSize int,
+	sizeVerified bool,
+) ([]byte, error) {
+	block, data, err := readBlockBodyInto(d.blockData, r, entry, sizeVerified)
 	if err != nil {
-		return nil, 0, 0, fmt.Errorf("%w: %w", ErrReadBlockTable, err)
-	}
-
-	storedBytes, err := validateBlockTable(table, header, format, expectedSize, r.remaining, limits)
-	if err != nil {
-		return nil, 0, 0, err
-	}
-
-	last := len(table) - 1
-
-	sizeVerified, err := r.seekToLargestBlock(storedBytes, int64(table[last].Size))
-	if err != nil {
-		return nil, 0, 0, err
-	}
-
-	block, err := readBlockBody(r, table[last], sizeVerified)
-	if err != nil {
-		return nil, 0, 0, fmt.Errorf("%w: mipmap %d: %w", ErrReadBlockBody, last, err)
-	}
-
-	decompressed, err := decompressBlock(block, expectedSize, blockFramingTable)
-	if err != nil {
-		return nil, 0, 0, fmt.Errorf("%w: mipmap %d: %w", ErrDecompressBlock, last, err)
-	}
-
-	if len(decompressed) != expectedSize {
-		return nil, 0, 0, fmt.Errorf(
-			"%w: expected %d, got %d",
-			ErrLargestMipSizeMismatch, expectedSize, len(decompressed),
-		)
-	}
-
-	return decompressed, int(header.Width), int(header.Height), nil
-}
-
-// readLargestMipFromBlocksInto reads the largest mipmap using Decoder-owned buffers.
-func (d *Decoder) readLargestMipFromBlocksInto(
-	r *limitedReadSeeker,
-	header *bcn.DDSHeader,
-	format bcn.Format,
-	expectedSize int,
-	mipMapCount uint32,
-	limits readLimits,
-) ([]byte, int, int, error) {
-	if mipMapCount == 0 {
-		mipMapCount = 1
-	}
-
-	table, err := readBlockTableInto(d.blockTable, r, mipMapCount)
-	if err != nil {
-		return nil, 0, 0, fmt.Errorf("%w: %w", ErrReadBlockTable, err)
-	}
-
-	d.blockTable = table
-
-	storedBytes, err := validateBlockTable(table, header, format, expectedSize, r.remaining, limits)
-	if err != nil {
-		return nil, 0, 0, err
-	}
-
-	last := len(table) - 1
-
-	sizeVerified, err := r.seekToLargestBlock(storedBytes, int64(table[last].Size))
-	if err != nil {
-		return nil, 0, 0, err
-	}
-
-	block, data, err := readBlockBodyInto(d.blockData, r, table[last], sizeVerified)
-	if err != nil {
-		return nil, 0, 0, fmt.Errorf("%w: mipmap %d: %w", ErrReadBlockBody, last, err)
+		return nil, fmt.Errorf("%w: mipmap %d: %w", ErrReadBlockBody, index, err)
 	}
 
 	d.blockData = data
 
 	decompressed, err := d.decompressor.decompressBlock(d.raw, block, expectedSize, blockFramingTable)
 	if err != nil {
-		return nil, 0, 0, fmt.Errorf("%w: mipmap %d: %w", ErrDecompressBlock, last, err)
+		return nil, fmt.Errorf("%w: mipmap %d: %w", ErrDecompressBlock, index, err)
 	}
 
 	d.raw = decompressed
 	if len(decompressed) != expectedSize {
-		return nil, 0, 0, fmt.Errorf(
+		return nil, fmt.Errorf(
 			"%w: expected %d, got %d",
 			ErrLargestMipSizeMismatch, expectedSize, len(decompressed),
 		)
 	}
 
-	return decompressed, int(header.Width), int(header.Height), nil
-}
-
-// readLargestMipFromBlocks reads the largest mipmap through the reusable Decoder path.
-func (d *Decoder) readLargestMipFromBlocks(
-	r *limitedReadSeeker,
-	header *bcn.DDSHeader,
-	format bcn.Format,
-	expectedSize int,
-	mipMapCount uint32,
-	limits readLimits,
-) ([]byte, int, int, error) {
-	return d.readLargestMipFromBlocksInto(r, header, format, expectedSize, mipMapCount, limits)
-}
-
-// readLargestMipFromReader reads the largest mipmap from a sequential EDDS stream.
-func (d *Decoder) readLargestMipFromReader(
-	r io.Reader,
-	header *bcn.DDSHeader,
-	expectedSize int,
-	table []blockHeader,
-) ([]byte, int, int, error) {
-	for i, entry := range table {
-		if i != len(table)-1 {
-			if err := discardBlockBody(r, int64(entry.Size)); err != nil {
-				return nil, 0, 0, fmt.Errorf("%w: mipmap %d: %w", ErrSkipBlockBody, i, err)
-			}
-
-			continue
-		}
-
-		block, data, err := readBlockBodyInto(d.blockData, r, entry, false)
-		if err != nil {
-			return nil, 0, 0, fmt.Errorf("%w: mipmap %d: %w", ErrReadBlockBody, i, err)
-		}
-
-		d.blockData = data
-
-		decompressed, err := d.decompressor.decompressBlock(d.raw, block, expectedSize, blockFramingTable)
-		if err != nil {
-			return nil, 0, 0, fmt.Errorf("%w: mipmap %d: %w", ErrDecompressBlock, i, err)
-		}
-
-		d.raw = decompressed
-
-		return decompressed, int(header.Width), int(header.Height), nil
-	}
-
-	return nil, 0, 0, fmt.Errorf("%w: mipmaps=%d", ErrPickLargestMip, len(table))
+	return decompressed, nil
 }
 
 // hasBlockTableMagic reports whether the next bytes begin a current EDDS block table.
@@ -823,55 +678,16 @@ func discardBlockBody(r io.Reader, size int64) error {
 	return err
 }
 
-// readLegacySingleBlock is a backward-compatibility fallback for older EDDS files.
-// Some legacy files do not have a valid block table after the DDS header
-// and instead store a single payload blob.
-func readLegacySingleBlock(
-	r io.Reader,
-	header *bcn.DDSHeader,
-	expectedSize int,
-	limits readLimits,
-) ([]byte, int, int, error) {
+// readLegacySingleBlock reads a bounded tableless EDDS payload to EOF.
+func (d *Decoder) readLegacySingleBlock(r io.Reader, expectedSize int, limits readLimits) ([]byte, error) {
 	remainingData, err := readAllWithLimit(r, int64(limits.maxBlockBytes))
 	if err != nil {
-		return nil, 0, 0, fmt.Errorf("%w: %w", ErrReadRemainingData, err)
+		return nil, fmt.Errorf("%w: %w", ErrReadRemainingData, err)
 	}
 
 	size, err := i32FromInt(len(remainingData))
 	if err != nil {
-		return nil, 0, 0, err
-	}
-
-	block := &Block{Magic: BlockMagicLZ4, Size: size, Data: remainingData}
-
-	decompressed, err := decompressBlock(block, expectedSize, blockFramingLegacy)
-	if err == nil {
-		return decompressed, int(header.Width), int(header.Height), nil
-	}
-
-	if len(remainingData) == expectedSize {
-		// Older uncompressed files may contain only raw mip payload after DDS headers.
-		return remainingData, int(header.Width), int(header.Height), nil
-	}
-
-	return nil, 0, 0, fmt.Errorf("%w: %w", ErrParseSingleBlock, err)
-}
-
-// readLegacySingleBlockFromReader reads a bounded legacy EDDS payload from r.
-func (d *Decoder) readLegacySingleBlockFromReader(
-	r io.Reader,
-	header *bcn.DDSHeader,
-	expectedSize int,
-	limits readLimits,
-) ([]byte, int, int, error) {
-	remainingData, err := readAllWithLimit(r, int64(limits.maxBlockBytes))
-	if err != nil {
-		return nil, 0, 0, fmt.Errorf("%w: %w", ErrReadRemainingData, err)
-	}
-
-	size, err := i32FromInt(len(remainingData))
-	if err != nil {
-		return nil, 0, 0, err
+		return nil, err
 	}
 
 	block := &Block{Magic: BlockMagicLZ4, Size: size, Data: remainingData}
@@ -880,15 +696,15 @@ func (d *Decoder) readLegacySingleBlockFromReader(
 	if err == nil {
 		d.raw = decompressed
 
-		return decompressed, int(header.Width), int(header.Height), nil
+		return decompressed, nil
 	}
 
 	if len(remainingData) == expectedSize {
 		// Older uncompressed files may contain only raw mip payload after DDS headers.
-		return remainingData, int(header.Width), int(header.Height), nil
+		return remainingData, nil
 	}
 
-	return nil, 0, 0, fmt.Errorf("%w: %w", ErrParseSingleBlock, err)
+	return nil, fmt.Errorf("%w: %w", ErrParseSingleBlock, err)
 }
 
 // readEDDSHeaders reads the EDDS headers from the reader.

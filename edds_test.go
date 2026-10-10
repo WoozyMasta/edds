@@ -487,7 +487,7 @@ func TestWriteCompressionOptionCompatibility(t *testing.T) {
 				t.Fatalf("read encoded header: %v", err)
 			}
 
-			table, err := readBlockTable(&stream, header.MipMapCount)
+			table, err := readBlockTableInto(nil, &stream, header.MipMapCount)
 			if err != nil {
 				t.Fatalf("read encoded block table: %v", err)
 			}
@@ -1234,20 +1234,12 @@ func TestReadLimits(t *testing.T) {
 		t.Fatalf("overflow error = %v, want ErrSizeOverflow", err)
 	}
 
-	var blockTable bytes.Buffer
-
-	_, _ = blockTable.WriteString(BlockMagicCOPY)
-
-	if err := binary.Write(&blockTable, binary.LittleEndian, int32(1025)); err != nil {
-		t.Fatalf("write block size: %v", err)
-	}
-
-	_, _, _, err = readLargestMipFromBlocks(
-		newLimitedReadSeeker(bytes.NewReader(blockTable.Bytes()), int64(blockTable.Len())+1024),
+	_, err = validateBlockTable(
+		[]blockHeader{{Magic: BlockMagicCOPY, Size: 1025}},
 		&bcn.DDSHeader{Width: 4, Height: 4},
 		bcn.FormatDXT1,
 		8,
-		1,
+		1024,
 		readLimits{maxMipMaps: 1, maxBlockBytes: 1024, maxDecodedBytes: 1024},
 	)
 	if !errors.Is(err, ErrReadLimitExceeded) {

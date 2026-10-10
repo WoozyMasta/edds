@@ -462,7 +462,7 @@ func assertEncodedGeometry(t *testing.T, data []byte, width, height int, sizes [
 		t.Fatalf("header mip count = %d, want %d", header.MipMapCount, len(sizes))
 	}
 
-	table, err := readBlockTable(r, header.MipMapCount)
+	table, err := readBlockTableInto(nil, r, header.MipMapCount)
 	if err != nil {
 		t.Fatalf("read mip table: %v", err)
 	}
