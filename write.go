@@ -44,6 +44,12 @@ type Encoder struct {
 	compressor    blockCompressor
 }
 
+// preparedWrite holds everything needed to serialize one EDDS texture.
+type preparedWrite struct {
+	header *bcn.DDSHeader // DDS header for the mip chain
+	blocks []*Block       // mip blocks ordered from largest to smallest
+}
+
 // Write writes an EDDS file with a full mip chain.
 func Write(img image.Image, path string) error {
 	return WriteWithOptions(img, path, nil)
@@ -52,7 +58,7 @@ func Write(img image.Image, path string) error {
 // WriteWithMipmaps writes an EDDS file with a mipmap limit.
 // maxMipMaps=0 means full chain.
 func WriteWithMipmaps(img image.Image, path string, maxMipMaps int) error {
-	return writeWithOptions(img, path, &WriteOptions{
+	return WriteWithOptions(img, path, &WriteOptions{
 		Format:     bcn.FormatBGRA8,
 		MaxMipMaps: maxMipMaps,
 		Compress:   true,
@@ -62,7 +68,7 @@ func WriteWithMipmaps(img image.Image, path string, maxMipMaps int) error {
 // WriteWithFormat writes an EDDS file with the requested format.
 // maxMipMaps=0 means full chain.
 func WriteWithFormat(img image.Image, path string, format bcn.Format, maxMipMaps int) error {
-	return writeWithOptions(img, path, &WriteOptions{
+	return WriteWithOptions(img, path, &WriteOptions{
 		Format:     format,
 		MaxMipMaps: maxMipMaps,
 		Compress:   true,
@@ -78,7 +84,7 @@ func WriteWithFormatAndCompression(
 	maxMipMaps int,
 	compress bool,
 ) error {
-	return writeWithOptions(img, path, &WriteOptions{
+	return WriteWithOptions(img, path, &WriteOptions{
 		Format:     format,
 		MaxMipMaps: maxMipMaps,
 		Compress:   compress,
@@ -88,7 +94,12 @@ func WriteWithFormatAndCompression(
 // WriteWithOptions writes EDDS with fully customizable options.
 // Nil opts uses defaults: BGRA8, full mip chain, LZ4 compression.
 func WriteWithOptions(img image.Image, path string, opts *WriteOptions) error {
-	return writeWithOptions(img, path, opts)
+	prepared, err := prepareImageWrite(img, opts, nil)
+	if err != nil {
+		return err
+	}
+
+	return prepared.writeFile(path)
 }
 
 // Encode writes an EDDS stream with default options.
@@ -104,14 +115,7 @@ func EncodeWithOptions(w io.Writer, img image.Image, opts *WriteOptions) error {
 // EncodeFromBlocks writes an EDDS stream from pre-encoded mip payloads.
 // The mipmaps slice must be ordered from largest to smallest.
 func EncodeFromBlocks(w io.Writer, format bcn.Format, width, height int, mipmaps [][]byte) error {
-	compression, err := normalizeCompressionOptions(
-		CompressionOptions{Mode: CompressionLZ4},
-		true)
-	if err != nil {
-		return err
-	}
-
-	return NewEncoder().writeFromBlocks(w, format, width, height, mipmaps, compression)
+	return NewEncoder().EncodeFromBlocks(w, format, width, height, mipmaps)
 }
 
 // EncodeFromBlocksWithCompression writes an EDDS stream from pre-encoded mip payloads.
@@ -124,14 +128,7 @@ func EncodeFromBlocksWithCompression(
 	mipmaps [][]byte,
 	compress bool,
 ) error {
-	compression, err := normalizeCompressionOptions(
-		CompressionOptions{Mode: compressionModeFromBool(compress)},
-		compress)
-	if err != nil {
-		return err
-	}
-
-	return NewEncoder().writeFromBlocks(w, format, width, height, mipmaps, compression)
+	return NewEncoder().EncodeFromBlocksWithCompression(w, format, width, height, mipmaps, compress)
 }
 
 // EncodeFromBlocksWithCompressionOptions writes an EDDS stream
@@ -144,12 +141,7 @@ func EncodeFromBlocksWithCompressionOptions(
 	mipmaps [][]byte,
 	compressionOpts CompressionOptions,
 ) error {
-	compression, err := normalizeCompressionOptions(compressionOpts, true)
-	if err != nil {
-		return err
-	}
-
-	return NewEncoder().writeFromBlocks(w, format, width, height, mipmaps, compression)
+	return NewEncoder().EncodeFromBlocksWithCompressionOptions(w, format, width, height, mipmaps, compressionOpts)
 }
 
 // NewEncoder returns a ready-to-use Encoder.
@@ -164,20 +156,20 @@ func (e *Encoder) Encode(w io.Writer, img image.Image) error {
 
 // EncodeWithOptions writes an EDDS stream with fully customizable options.
 func (e *Encoder) EncodeWithOptions(w io.Writer, img image.Image, opts *WriteOptions) error {
-	return e.writeWithOptions(w, img, opts)
+	prepared, err := prepareImageWrite(img, opts, e)
+	if err != nil {
+		return err
+	}
+
+	return prepared.writeTo(w)
 }
 
 // EncodeFromBlocks writes an EDDS stream from pre-encoded mip payloads.
 // The mipmaps slice must be ordered from largest to smallest.
 func (e *Encoder) EncodeFromBlocks(w io.Writer, format bcn.Format, width, height int, mipmaps [][]byte) error {
-	compression, err := normalizeCompressionOptions(
-		CompressionOptions{Mode: CompressionLZ4},
-		true)
-	if err != nil {
-		return err
-	}
-
-	return e.writeFromBlocks(w, format, width, height, mipmaps, compression)
+	return e.EncodeFromBlocksWithCompressionOptions(
+		w, format, width, height, mipmaps, CompressionOptions{Mode: CompressionLZ4},
+	)
 }
 
 // EncodeFromBlocksWithCompression writes an EDDS stream from pre-encoded mip payloads.
@@ -190,14 +182,9 @@ func (e *Encoder) EncodeFromBlocksWithCompression(
 	mipmaps [][]byte,
 	compress bool,
 ) error {
-	compression, err := normalizeCompressionOptions(
-		CompressionOptions{Mode: compressionModeFromBool(compress)},
-		compress)
-	if err != nil {
-		return err
-	}
-
-	return e.writeFromBlocks(w, format, width, height, mipmaps, compression)
+	return e.EncodeFromBlocksWithCompressionOptions(
+		w, format, width, height, mipmaps, CompressionOptions{Mode: compressionModeFromBool(compress)},
+	)
 }
 
 // EncodeFromBlocksWithCompressionOptions writes an EDDS stream
@@ -215,20 +202,20 @@ func (e *Encoder) EncodeFromBlocksWithCompressionOptions(
 		return err
 	}
 
-	return e.writeFromBlocks(w, format, width, height, mipmaps, compression)
+	prepared, err := prepareBlockWrite(format, width, height, mipmaps, compression, e)
+	if err != nil {
+		return err
+	}
+
+	return prepared.writeTo(w)
 }
 
 // WriteFromBlocks writes an EDDS file from pre-encoded mip payloads.
 // The mipmaps slice must be ordered from largest to smallest.
 func WriteFromBlocks(path string, format bcn.Format, width, height int, mipmaps [][]byte) error {
-	compression, err := normalizeCompressionOptions(
-		CompressionOptions{Mode: CompressionLZ4},
-		true)
-	if err != nil {
-		return err
-	}
-
-	return writeFromBlocks(path, format, width, height, mipmaps, compression)
+	return WriteFromBlocksWithCompressionOptions(
+		path, format, width, height, mipmaps, CompressionOptions{Mode: CompressionLZ4},
+	)
 }
 
 // WriteFromBlocksWithCompression writes an EDDS file from pre-encoded mip payloads.
@@ -241,14 +228,9 @@ func WriteFromBlocksWithCompression(
 	mipmaps [][]byte,
 	compress bool,
 ) error {
-	compression, err := normalizeCompressionOptions(
-		CompressionOptions{Mode: compressionModeFromBool(compress)},
-		compress)
-	if err != nil {
-		return err
-	}
-
-	return writeFromBlocks(path, format, width, height, mipmaps, compression)
+	return WriteFromBlocksWithCompressionOptions(
+		path, format, width, height, mipmaps, CompressionOptions{Mode: compressionModeFromBool(compress)},
+	)
 }
 
 // WriteFromBlocksWithCompressionOptions writes an EDDS file from pre-encoded mip payloads.
@@ -265,7 +247,12 @@ func WriteFromBlocksWithCompressionOptions(
 		return err
 	}
 
-	return writeFromBlocks(path, format, width, height, mipmaps, compression)
+	prepared, err := prepareBlockWrite(format, width, height, mipmaps, compression, nil)
+	if err != nil {
+		return err
+	}
+
+	return prepared.writeFile(path)
 }
 
 // normalizeWriteOptions normalizes the write options.
@@ -293,220 +280,181 @@ func normalizeWriteOptions(opts *WriteOptions) WriteOptions {
 	return cfg
 }
 
-// writeWithOptions writes an EDDS file with full low-level options.
-func writeWithOptions(
-	img image.Image,
-	path string,
-	opts *WriteOptions,
-) error {
+// prepareImageWrite validates input and encodes its mips without opening the destination.
+// A non-nil encoder supplies reusable buffers.
+func prepareImageWrite(img image.Image, opts *WriteOptions, encoder *Encoder) (preparedWrite, error) {
 	cfg := normalizeWriteOptions(opts)
 	if err := validateSwizzleProfile(cfg.SwizzleProfile); err != nil {
-		return err
+		return preparedWrite{}, err
 	}
 
 	compression, err := normalizeCompressionOptions(cfg.Compression, cfg.Compress)
 	if err != nil {
-		return err
+		return preparedWrite{}, err
 	}
 
 	width, height, mipMapCount, err := validateImageWrite(img, cfg.Format, cfg.MaxMipMaps)
 	if err != nil {
-		return err
+		return preparedWrite{}, err
 	}
 
-	mips := bcn.GenerateMipmapsN(img, mipMapCount, false)
+	var mips []*image.NRGBA
+
+	if encoder == nil {
+		mips = bcn.GenerateMipmapsN(img, mipMapCount, false)
+	} else {
+		encoder.mips = bcn.GenerateMipmapsInto(encoder.mips, img, mipMapCount, false)
+		mips = encoder.mips
+	}
+
 	if cfg.SwizzleProfile != SwizzleProfileNone {
+		swizzled := mips
+		if encoder != nil {
+			encoder.swizzledMips = ensureImageSlots(encoder.swizzledMips, len(mips))
+			swizzled = encoder.swizzledMips
+		}
+
 		for i, mip := range mips {
-			swizzled, err := applySwizzleProfileInto(nil, mip, cfg.SwizzleProfile)
-			if err != nil {
-				return err
+			var dst *image.NRGBA
+
+			if encoder != nil {
+				dst = swizzled[i]
 			}
 
-			mips[i] = swizzled
+			transformed, err := applySwizzleProfileInto(dst, mip, cfg.SwizzleProfile)
+			if err != nil {
+				return preparedWrite{}, err
+			}
+
+			swizzled[i] = transformed
 		}
+
+		mips = swizzled
 	}
 
-	payloads := make([][]byte, len(mips))
+	var payloads [][]byte
+
+	if encoder == nil {
+		payloads = make([][]byte, len(mips))
+	} else {
+		encoder.payloads = ensurePayloadSlots(encoder.payloads, len(mips))
+		payloads = encoder.payloads
+	}
+
 	for i, mip := range mips {
-		data, _, _, err := bcn.EncodeImageWithOptions(mip, cfg.Format, cfg.EncodeOptions)
+		var data []byte
+
+		if encoder == nil {
+			data, _, _, err = bcn.EncodeImageWithOptions(mip, cfg.Format, cfg.EncodeOptions)
+		} else {
+			data, _, _, err = bcn.EncodeImageInto(payloads[i], mip, cfg.Format, cfg.EncodeOptions)
+		}
+
 		if err != nil {
-			return fmt.Errorf("%w: mipmap %d: %w", ErrCompressMipmap, i, err)
+			return preparedWrite{}, fmt.Errorf("%w: mipmap %d: %w", ErrCompressMipmap, i, err)
 		}
 
 		payloads[i] = data
 	}
 
-	return writeFromBlocks(path, cfg.Format, width, height, payloads, compression)
+	return prepareBlockWrite(cfg.Format, width, height, payloads, compression, encoder)
 }
 
-// writeWithOptions writes img to w using Encoder-owned reusable buffers.
-func (e *Encoder) writeWithOptions(
-	w io.Writer,
-	img image.Image,
-	opts *WriteOptions,
-) error {
-	cfg := normalizeWriteOptions(opts)
-	if err := validateSwizzleProfile(cfg.SwizzleProfile); err != nil {
-		return err
-	}
-
-	compression, err := normalizeCompressionOptions(cfg.Compression, cfg.Compress)
-	if err != nil {
-		return err
-	}
-
-	width, height, mipMapCount, err := validateImageWrite(img, cfg.Format, cfg.MaxMipMaps)
-	if err != nil {
-		return err
-	}
-
-	// BCn owns mip generation; using the Into variant lets batch encoders retain buffers.
-	e.mips = bcn.GenerateMipmapsInto(e.mips, img, mipMapCount, false)
-	mips := e.mips
-
-	if cfg.SwizzleProfile != SwizzleProfileNone {
-		e.swizzledMips = ensureImageSlots(e.swizzledMips, len(e.mips))
-		for i, mip := range e.mips {
-			swizzled, err := applySwizzleProfileInto(e.swizzledMips[i], mip, cfg.SwizzleProfile)
-			if err != nil {
-				return err
-			}
-
-			e.swizzledMips[i] = swizzled
-		}
-
-		mips = e.swizzledMips
-	}
-
-	e.payloads = ensurePayloadSlots(e.payloads, len(mips))
-	payloads := e.payloads[:len(mips)]
-
-	for i, mip := range mips {
-		data, _, _, err := bcn.EncodeImageInto(payloads[i], mip, cfg.Format, cfg.EncodeOptions)
-		if err != nil {
-			return fmt.Errorf("%w: mipmap %d: %w", ErrCompressMipmap, i, err)
-		}
-
-		payloads[i] = data
-	}
-
-	return e.writeFromBlocks(w, cfg.Format, width, height, payloads, compression)
-}
-
-// writeFromBlocks validates pre-encoded mipmaps and writes an EDDS container.
-func writeFromBlocks(
-	path string,
+// prepareBlockWrite validates and builds the blocks before the table can be written.
+func prepareBlockWrite(
 	format bcn.Format,
 	width, height int,
 	mipmaps [][]byte,
 	compression normalizedCompressionOptions,
-) error {
+	encoder *Encoder,
+) (preparedWrite, error) {
 	header, err := prepareWriteMipmaps(format, width, height, mipmaps)
 	if err != nil {
-		return err
+		return preparedWrite{}, err
 	}
 
-	// Build all block descriptors before opening the output file because the table precedes payload data.
-	blocks := make([]*Block, len(mipmaps))
-	for i, mip := range mipmaps {
-		if compression.mode != CompressionNone {
-			block, err := compressBlockWithOptions(mip, compression)
-			if err != nil {
-				return fmt.Errorf("%w: mipmap %d: %w", ErrCompressMipmap, i, err)
-			}
+	var blocks []*Block
 
-			blocks[i] = block
-		} else {
+	if encoder == nil {
+		blocks = make([]*Block, len(mipmaps))
+	} else {
+		encoder.blocks = ensureBlockSlots(encoder.blocks, len(mipmaps))
+		if compression.mode != CompressionNone {
+			encoder.blockPayloads = ensurePayloadSlots(encoder.blockPayloads, len(mipmaps))
+		}
+
+		blocks = encoder.blocks
+	}
+
+	for i, mip := range mipmaps {
+		if compression.mode == CompressionNone {
 			size, err := i32FromInt(len(mip))
 			if err != nil {
-				return err
+				return preparedWrite{}, err
 			}
 
 			blocks[i] = &Block{Magic: BlockMagicCOPY, Size: size, Data: mip}
+
+			continue
 		}
+
+		var (
+			block   *Block
+			payload []byte
+		)
+
+		if encoder == nil {
+			block, err = compressBlockWithOptions(mip, compression)
+		} else {
+			block, payload, err = encoder.compressor.compressBlock(encoder.blockPayloads[i], mip, compression)
+		}
+
+		if err != nil {
+			return preparedWrite{}, fmt.Errorf("%w: mipmap %d: %w", ErrCompressMipmap, i, err)
+		}
+
+		if encoder != nil {
+			encoder.blockPayloads[i] = payload
+		}
+
+		blocks[i] = block
 	}
 
+	return preparedWrite{header: header, blocks: blocks}, nil
+}
+
+// writeFile atomically replaces the destination with the prepared texture.
+func (p preparedWrite) writeFile(path string) error {
 	return writeFileAtomic(path, func(f *os.File) error {
-		if err := bcn.WriteDDSMagic(f); err != nil {
-			return fmt.Errorf("%w: %w", ErrWriteDDSMagic, err)
-		}
-
-		if err := bcn.WriteDDSHeader(f, header); err != nil {
-			return fmt.Errorf("%w: %w", ErrWriteDDSHeader, err)
-		}
-
-		// EDDS stores mip table entries from smallest to largest mip.
-		for i := len(blocks) - 1; i >= 0; i-- {
-			block := blocks[i]
-			if _, err := f.WriteString(block.Magic); err != nil {
-				return fmt.Errorf("%w: mipmap %d: %w", ErrWriteBlockMagic, i, err)
-			}
-
-			if err := binary.Write(f, binary.LittleEndian, block.Size); err != nil {
-				return fmt.Errorf("%w: mipmap %d: %w", ErrWriteBlockSize, i, err)
-			}
-		}
-
-		// Payload order mirrors the table order.
-		for i := len(blocks) - 1; i >= 0; i-- {
-			if err := writeBlockData(f, blocks[i]); err != nil {
-				return fmt.Errorf("%w: mipmap %d: %w", ErrWriteBlockData, i, err)
-			}
-		}
-
-		return nil
+		return p.writeTo(f)
 	})
 }
 
-// writeFromBlocks validates pre-encoded mipmaps and writes an EDDS stream.
-func (e *Encoder) writeFromBlocks(
-	w io.Writer,
-	format bcn.Format,
-	width, height int,
-	mipmaps [][]byte,
-	compression normalizedCompressionOptions,
-) error {
-	header, err := prepareWriteMipmaps(format, width, height, mipmaps)
-	if err != nil {
-		return err
-	}
-
-	// Build all block descriptors before writing because the table precedes payload data.
-	e.blocks = ensureBlockSlots(e.blocks, len(mipmaps))
-	e.blockPayloads = ensurePayloadSlots(e.blockPayloads, len(mipmaps))
-	blocks := e.blocks[:len(mipmaps)]
-
-	for i, mip := range mipmaps {
-		if compression.mode != CompressionNone {
-			block, payload, err := e.compressor.compressBlock(e.blockPayloads[i], mip, compression)
-			if err != nil {
-				return fmt.Errorf("%w: mipmap %d: %w", ErrCompressMipmap, i, err)
-			}
-
-			e.blockPayloads[i] = payload
-			blocks[i] = block
-		} else {
-			size, err := i32FromInt(len(mip))
-			if err != nil {
-				return err
-			}
-
-			blocks[i] = &Block{Magic: BlockMagicCOPY, Size: size, Data: mip}
-		}
-	}
-
+// writeTo serializes the prepared header, mip table, and payloads.
+func (p preparedWrite) writeTo(w io.Writer) error {
 	if err := bcn.WriteDDSMagic(w); err != nil {
 		return fmt.Errorf("%w: %w", ErrWriteDDSMagic, err)
 	}
 
-	if err := bcn.WriteDDSHeader(w, header); err != nil {
+	if err := bcn.WriteDDSHeader(w, p.header); err != nil {
 		return fmt.Errorf("%w: %w", ErrWriteDDSHeader, err)
 	}
 
+	file, isFile := w.(*os.File)
+
 	// EDDS stores mip table entries from smallest to largest mip.
-	for i := len(blocks) - 1; i >= 0; i-- {
-		block := blocks[i]
-		if _, err := w.Write([]byte(block.Magic)); err != nil {
+	for i := len(p.blocks) - 1; i >= 0; i-- {
+		block := p.blocks[i]
+
+		var err error
+
+		if isFile {
+			_, err = file.WriteString(block.Magic)
+		} else {
+			_, err = w.Write([]byte(block.Magic))
+		}
+
+		if err != nil {
 			return fmt.Errorf("%w: mipmap %d: %w", ErrWriteBlockMagic, i, err)
 		}
 
@@ -516,8 +464,8 @@ func (e *Encoder) writeFromBlocks(
 	}
 
 	// Payload order mirrors the table order.
-	for i := len(blocks) - 1; i >= 0; i-- {
-		if err := writeBlockData(w, blocks[i]); err != nil {
+	for i := len(p.blocks) - 1; i >= 0; i-- {
+		if err := writeBlockData(w, p.blocks[i]); err != nil {
 			return fmt.Errorf("%w: mipmap %d: %w", ErrWriteBlockData, i, err)
 		}
 	}
