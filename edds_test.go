@@ -10,6 +10,7 @@ import (
 	"errors"
 	"image"
 	"image/color"
+	"io"
 	"math"
 	"os"
 	"path/filepath"
@@ -794,10 +795,25 @@ func TestEncodeFromBlocksWithCompression(t *testing.T) {
 		t.Fatalf("EncodeImageWithOptions: %v", err)
 	}
 
+	enc := NewEncoder()
+	if err := enc.Encode(io.Discard, img); err != nil {
+		t.Fatalf("encode image: %v", err)
+	}
+
+	if enc.mips[0] != nil {
+		t.Error("encoder retained the input image")
+	}
+
 	var buf bytes.Buffer
 
-	if err := EncodeFromBlocksWithCompression(&buf, bcn.FormatBGRA8, 8, 8, [][]byte{payload}, false); err != nil {
+	if err := enc.EncodeFromBlocksWithCompression(&buf, bcn.FormatBGRA8, 8, 8, [][]byte{payload}, false); err != nil {
 		t.Fatalf("EncodeFromBlocksWithCompression: %v", err)
+	}
+
+	for i, block := range enc.blocks[:cap(enc.blocks)] {
+		if block != nil {
+			t.Errorf("encoder retained block %d after writing a shorter chain", i)
+		}
 	}
 
 	got, err := Decode(bytes.NewReader(buf.Bytes()))

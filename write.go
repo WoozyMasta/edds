@@ -35,12 +35,13 @@ type WriteOptions struct {
 
 // Encoder encodes EDDS streams while reusing internal buffers across calls.
 // An Encoder is NOT safe for concurrent use; create one per worker goroutine.
+// The input image or mip payloads must stay unchanged until the call returns.
 type Encoder struct {
-	mips          []*image.NRGBA
+	mips          []*image.NRGBA // slot zero may borrow the input during a call
 	swizzledMips  []*image.NRGBA
 	payloads      [][]byte
 	blockPayloads [][]byte
-	blocks        []*Block
+	blocks        []*Block // per-call descriptors may reference caller payloads
 	compressor    blockCompressor
 }
 
@@ -156,6 +157,8 @@ func (e *Encoder) Encode(w io.Writer, img image.Image) error {
 
 // EncodeWithOptions writes an EDDS stream with fully customizable options.
 func (e *Encoder) EncodeWithOptions(w io.Writer, img image.Image, opts *WriteOptions) error {
+	defer e.releaseInputs()
+
 	prepared, err := prepareImageWrite(img, opts, e)
 	if err != nil {
 		return err
@@ -197,6 +200,8 @@ func (e *Encoder) EncodeFromBlocksWithCompressionOptions(
 	mipmaps [][]byte,
 	compressionOpts CompressionOptions,
 ) error {
+	defer e.releaseInputs()
+
 	compression, err := normalizeCompressionOptions(compressionOpts, true)
 	if err != nil {
 		return err
@@ -208,6 +213,19 @@ func (e *Encoder) EncodeFromBlocksWithCompressionOptions(
 	}
 
 	return prepared.writeTo(w)
+}
+
+// releaseInputs drops per-call references while keeping the owned scratch buffers.
+func (e *Encoder) releaseInputs() {
+	if e == nil {
+		return
+	}
+
+	if cap(e.mips) > 0 {
+		e.mips[:1][0] = nil
+	}
+
+	clear(e.blocks[:cap(e.blocks)])
 }
 
 // WriteFromBlocks writes an EDDS file from pre-encoded mip payloads.
@@ -303,7 +321,8 @@ func prepareImageWrite(img image.Image, opts *WriteOptions, encoder *Encoder) (p
 	if encoder == nil {
 		mips = bcn.GenerateMipmapsN(img, mipMapCount, false)
 	} else {
-		encoder.mips = bcn.GenerateMipmapsInto(encoder.mips, img, mipMapCount, false)
+		// Lower levels in the tail remain available after a shorter chain.
+		encoder.mips = bcn.GenerateMipmapsInto(encoder.mips[:cap(encoder.mips)], img, mipMapCount, false)
 		mips = encoder.mips
 	}
 
