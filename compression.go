@@ -78,11 +78,6 @@ type blockCompressor struct {
 	compressBuf []byte
 }
 
-// blockDecompressor keeps the rolling LZ4 dictionary for repeated block decompression.
-type blockDecompressor struct {
-	dict []byte
-}
-
 // String returns the stable display name for a compression mode.
 func (m CompressionMode) String() string {
 	switch m {
@@ -495,16 +490,9 @@ func validateCompressedChunk(streamSize, chunkSize int) error {
 	return nil
 }
 
-// decompressBlock inflates an EDDS block into raw data.
-func decompressBlock(block *Block, targetSize int, framing blockFraming) ([]byte, error) {
-	var d blockDecompressor
-
-	return d.decompressBlock(nil, block, targetSize, framing)
-}
-
-// decompressBlock inflates block into dst when possible
-// and preserves the LZ4 dictionary buffer.
-func (d *blockDecompressor) decompressBlock(
+// decompressBlock inflates block into dst when possible.
+// The reusable dst must not overlap block.Data.
+func decompressBlock(
 	dst []byte,
 	block *Block,
 	targetSize int,
@@ -574,11 +562,10 @@ func (d *blockDecompressor) decompressBlock(
 		// The compressor returns only the chunk stream.
 	}
 
-	const dictCap = 64 * 1024
+	const lz4HistoryBytes = 64 * 1024
 
-	var dict, target []byte
+	var target []byte
 
-	dictSize := 0
 	outIdx := 0
 	offset := 0
 
@@ -618,11 +605,6 @@ func (d *blockDecompressor) decompressBlock(
 				)
 			}
 
-			if cap(d.dict) < dictCap {
-				d.dict = make([]byte, dictCap)
-			}
-
-			dict = d.dict[:dictCap]
 			target = ensureLen(dst, targetSize)
 		}
 
@@ -634,10 +616,13 @@ func (d *blockDecompressor) decompressBlock(
 			return nil, ErrDecodeOverrun
 		}
 
-		want := min(ChunkSize, remaining)
-		dst := target[outIdx : outIdx+want]
+		// History ends before the destination even when both share the output buffer.
+		historyStart := max(0, outIdx-lz4HistoryBytes)
+		history := target[historyStart:outIdx:outIdx]
+		end := outIdx + min(ChunkSize, remaining)
+		output := target[outIdx:end:end]
 
-		n, err := lz4.UncompressBlockWithDict(compressed, dst, dict[:dictSize])
+		n, err := lz4.UncompressBlockWithDict(compressed, output, history)
 		if err != nil {
 			return nil, fmt.Errorf("%w: %w", ErrLZ4Decode, err)
 		}
@@ -647,27 +632,6 @@ func (d *blockDecompressor) decompressBlock(
 		}
 
 		outIdx += n
-
-		decoded := target[outIdx-n : outIdx]
-		// LZ4 block mode uses the previous 64 KiB of decoded bytes as dictionary.
-		if len(decoded) >= dictCap {
-			copy(dict, decoded[len(decoded)-dictCap:])
-
-			dictSize = dictCap
-		} else {
-			avail := dictCap - dictSize
-			if len(decoded) <= avail {
-				copy(dict[dictSize:], decoded)
-
-				dictSize += len(decoded)
-			} else {
-				shift := len(decoded) - avail
-				copy(dict, dict[shift:dictSize])
-				copy(dict[dictCap-len(decoded):], decoded)
-
-				dictSize = dictCap
-			}
-		}
 
 		if (flags & 0x80) != 0 {
 			break

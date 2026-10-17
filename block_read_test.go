@@ -140,8 +140,8 @@ func TestReadTruncatedBlockDecoderReuse(t *testing.T) {
 	}
 }
 
-// TestDecompressRejectsFramingBeforeAllocating checks rejection before installing decode buffers.
-func TestDecompressRejectsFramingBeforeAllocating(t *testing.T) {
+// TestDecompressRejectsInvalidFraming checks errors in block headers and chunk framing.
+func TestDecompressRejectsInvalidFraming(t *testing.T) {
 	t.Parallel()
 
 	for _, tc := range []struct {
@@ -176,15 +176,12 @@ func TestDecompressRejectsFramingBeforeAllocating(t *testing.T) {
 			framing: blockFramingLegacy,
 		},
 	} {
-		var decoder blockDecompressor
-
-		_, err := decoder.decompressBlock(nil, &Block{
+		_, err := decompressBlock(nil, &Block{
 			Magic: BlockMagicLZ4,
 			Data:  []byte(tc.data),
 		}, 1<<20, tc.framing)
-		if !errors.Is(err, tc.want) || cap(decoder.dict) != 0 {
-			t.Errorf("framing %x: error = %v, want %v, dictionary cap = %d",
-				tc.data, err, tc.want, cap(decoder.dict))
+		if !errors.Is(err, tc.want) {
+			t.Errorf("framing %x: error = %v, want %v", tc.data, err, tc.want)
 		}
 	}
 }

@@ -73,9 +73,7 @@ func TestCompressRoundTrip(t *testing.T) {
 				t.Fatalf("compressBlockWithOptions: %v", err)
 			}
 
-			var decompressor blockDecompressor
-
-			out, err := decompressor.decompressBlock(nil, block, len(data), blockFramingPrefixless)
+			out, err := decompressBlock(nil, block, len(data), blockFramingPrefixless)
 			if err != nil {
 				t.Fatalf("decompressBlock: %v", err)
 			}
@@ -170,7 +168,10 @@ func TestLZ4RollingDictionary(t *testing.T) {
 	want := append([]byte(literals), bytes.Repeat([]byte{'F'}, matchBytes)...)
 	want = append(want, "tail1midpoint9ABCDEF12345"...)
 
-	got, err := decompressBlock(&Block{Magic: BlockMagicLZ4, Data: chunks}, len(want), blockFramingPrefixless)
+	got, err := decompressBlock(nil, &Block{
+		Magic: BlockMagicLZ4,
+		Data:  chunks,
+	}, len(want), blockFramingPrefixless)
 	if err != nil {
 		t.Fatalf("decode rolling dictionary fixture: %v", err)
 	}
@@ -236,7 +237,7 @@ func TestDependentLZ4FramingErrors(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			_, err := decompressBlock(&Block{Magic: BlockMagicLZ4, Data: tc.data}, tc.size, blockFramingPrefixless)
+			_, err := decompressBlock(nil, &Block{Magic: BlockMagicLZ4, Data: tc.data}, tc.size, blockFramingPrefixless)
 			if !errors.Is(err, tc.want) {
 				t.Fatalf("decode fixture = %v, want %v", err, tc.want)
 			}

@@ -94,11 +94,10 @@ type ReadOptions struct {
 // The returned image shares the Decoder's reusable pixel buffer and is only valid
 // until the next Decode call on the same Decoder.
 type Decoder struct {
-	img          *image.NRGBA
-	blockTable   []blockHeader
-	blockData    []byte
-	raw          []byte
-	decompressor blockDecompressor
+	img        *image.NRGBA
+	blockTable []blockHeader
+	blockData  []byte // stored block bytes
+	raw        []byte // decoded mip bytes, separate from blockData
 }
 
 // readLimits holds the effective decoder bounds after applying defaults and validating overrides.
@@ -526,7 +525,7 @@ func (d *Decoder) readLargestMipBlock(
 
 	d.blockData = data
 
-	decompressed, err := d.decompressor.decompressBlock(d.raw, block, expectedSize, blockFramingTable)
+	decompressed, err := decompressBlock(d.raw, block, expectedSize, blockFramingTable)
 	if err != nil {
 		return nil, fmt.Errorf("%w: mipmap %d: %w", ErrDecompressBlock, index, err)
 	}
@@ -692,7 +691,7 @@ func (d *Decoder) readLegacySingleBlock(r io.Reader, expectedSize int, limits re
 
 	block := &Block{Magic: BlockMagicLZ4, Size: size, Data: remainingData}
 
-	decompressed, err := d.decompressor.decompressBlock(d.raw, block, expectedSize, blockFramingLegacy)
+	decompressed, err := decompressBlock(d.raw, block, expectedSize, blockFramingLegacy)
 	if err == nil {
 		d.raw = decompressed
 

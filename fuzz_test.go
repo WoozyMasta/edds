@@ -75,13 +75,11 @@ func FuzzDecompressBlock(f *testing.F) {
 			Data:  data,
 		}
 
-		var decompressor blockDecompressor
-
 		framing := blockFramingLegacy
 		if table {
 			framing = blockFramingTable
 		}
 
-		_, _ = decompressor.decompressBlock(nil, block, expectedSize, framing)
+		_, _ = decompressBlock(nil, block, expectedSize, framing)
 	})
 }
