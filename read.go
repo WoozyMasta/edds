@@ -96,8 +96,8 @@ type ReadOptions struct {
 type Decoder struct {
 	img        *image.NRGBA
 	blockTable []blockHeader
-	blockData  []byte // stored block bytes
-	raw        []byte // decoded mip bytes, separate from blockData
+	blockData  []byte // stored block body, used directly for COPY
+	raw        []byte // LZ4 output, separate from blockData
 }
 
 // readLimits holds the effective decoder bounds after applying defaults and validating overrides.
@@ -511,7 +511,7 @@ func unpremultiplyDDS(pix []byte, pf bcn.DDSPixelFormat) {
 	}
 }
 
-// readLargestMipBlock reads and decompresses the selected table entry.
+// readLargestMipBlock reads the selected table entry and decompresses LZ4 bodies.
 func (d *Decoder) readLargestMipBlock(
 	r io.Reader,
 	entry blockHeader,
@@ -524,6 +524,11 @@ func (d *Decoder) readLargestMipBlock(
 	}
 
 	d.blockData = data
+
+	if block.Magic == BlockMagicCOPY {
+		// The table already validated the size. Pixel decoding reads this body in place.
+		return data, nil
+	}
 
 	decompressed, err := decompressBlock(d.raw, block, expectedSize, blockFramingTable)
 	if err != nil {
