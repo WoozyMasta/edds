@@ -222,109 +222,13 @@ func copyBlock(data []byte) (*Block, error) {
 	return &Block{Magic: BlockMagicCOPY, Size: uncompressedSize, Data: data}, nil
 }
 
-// compressBlockWithOptions compresses raw data according to normalized options.
+// compressBlockWithOptions compresses a block without retaining scratch buffers.
 func compressBlockWithOptions(data []byte, opts normalizedCompressionOptions) (*Block, error) {
-	if !opts.mode.isValid() {
-		return nil, ErrInvalidCompressionOptions
-	}
+	var compressor blockCompressor
 
-	if opts.mode == CompressionNone {
-		return copyBlock(data)
-	}
+	block, _, err := compressor.compressBlock(nil, data, opts)
 
-	if len(data) > maxInt32 {
-		return nil, fmt.Errorf("%w: %d bytes", ErrInputTooLarge, len(data))
-	}
-
-	uncompressedSize, err := i32FromInt(len(data))
-	if err != nil {
-		return nil, err
-	}
-
-	if len(data) < 1024 {
-		return copyBlock(data)
-	}
-
-	maxCompressedSize := lz4.CompressBlockBound(opts.chunkSize)
-	compressBuf := make([]byte, maxCompressedSize)
-
-	var (
-		compressedData []byte
-		fastCompressor lz4.Compressor
-		hcCompressor   *lz4.CompressorHC
-	)
-
-	if opts.mode == CompressionLZ4HC && opts.hcLevel != 0 {
-		hcCompressor = &lz4.CompressorHC{Level: opts.hcLevel}
-	}
-
-	for i := 0; i < len(data); {
-		end := i + min(opts.chunkSize, len(data)-i)
-		srcChunk := data[i:end]
-		isLast := end == len(data)
-
-		var (
-			cn  int
-			err error
-		)
-
-		switch opts.mode {
-		case CompressionLZ4:
-			cn, err = fastCompressor.CompressBlock(srcChunk, compressBuf)
-
-		case CompressionLZ4HC:
-			if hcCompressor != nil {
-				cn, err = hcCompressor.CompressBlock(srcChunk, compressBuf)
-			} else {
-				cn, err = lz4.CompressBlockHC(srcChunk, compressBuf, 0, nil, nil)
-			}
-		}
-
-		if err != nil {
-			return nil, fmt.Errorf("%w: %w", ErrLZ4Compress, err)
-		}
-
-		if cn == 0 || float64(len(srcChunk))/float64(cn) < opts.minRatio {
-			return copyBlock(data)
-		}
-
-		if err := validateCompressedChunk(len(compressedData), cn); err != nil {
-			return nil, err
-		}
-
-		if i == 0 {
-			// A block that falls back at the first chunk needs no stream buffer.
-			compressedData = make([]byte, 0, compressedStreamCapacity(len(data), opts.chunkSize, opts.minRatio))
-		}
-
-		// EDDS stores each LZ4 chunk as a 24-bit compressed size plus flags.
-		compressedData = append(compressedData, byte(cn), byte(cn>>8), byte(cn>>16))
-		if isLast {
-			compressedData = append(compressedData, 0x80)
-		} else {
-			compressedData = append(compressedData, 0x00)
-		}
-
-		compressedData = append(compressedData, compressBuf[:cn]...)
-		i = end
-	}
-
-	storedSize := lz4SizePrefixBytes + len(compressedData)
-	if float64(len(data))/float64(storedSize) < opts.minRatio {
-		return copyBlock(data)
-	}
-
-	size, err := i32FromInt(storedSize)
-	if err != nil {
-		return nil, err
-	}
-
-	return &Block{
-		Magic:            BlockMagicLZ4,
-		Size:             size,
-		UncompressedSize: uncompressedSize,
-		Data:             compressedData,
-	}, nil
+	return block, err
 }
 
 // compressBlock compresses raw data into dst when possible
