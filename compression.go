@@ -7,6 +7,7 @@ package edds
 import (
 	"encoding/binary"
 	"fmt"
+	"io"
 	"math"
 
 	"github.com/pierrec/lz4/v4"
@@ -76,6 +77,13 @@ type normalizedCompressionOptions struct {
 // blockCompressor keeps temporary LZ4 buffers for repeated block compression.
 type blockCompressor struct {
 	compressBuf []byte
+}
+
+// lz4ChunkSource reads from an in-memory stream or a size-bounded block reader.
+type lz4ChunkSource struct {
+	body         *lz4BlockReader // non-nil for streamed bodies
+	data         []byte          // unread in-memory bytes or reusable stream scratch
+	sizeVerified bool            // whether the complete stored body was verified
 }
 
 // String returns the stable display name for a compression mode.
@@ -435,16 +443,8 @@ func decompressBlock(
 			)
 		}
 
-		size := binary.LittleEndian.Uint32(data[:4])
-		if size == 0 {
-			return nil, fmt.Errorf("%w: LZ4 size prefix is zero", ErrInvalidTargetSize)
-		}
-
-		if int64(size) != int64(targetSize) {
-			return nil, fmt.Errorf(
-				"%w: expected %d, LZ4 size prefix %d",
-				ErrDecodedSizeMismatch, targetSize, size,
-			)
+		if err := validateLZ4SizePrefix(data, targetSize); err != nil {
+			return nil, err
 		}
 
 		data = data[4:]
@@ -466,38 +466,94 @@ func decompressBlock(
 		// The compressor returns only the chunk stream.
 	}
 
+	source := lz4ChunkSource{data: data, sizeVerified: true}
+
+	return source.decode(dst, targetSize)
+}
+
+// validateLZ4SizePrefix checks a complete size prefix against the validated mip size.
+func validateLZ4SizePrefix(prefix []byte, targetSize int) error {
+	size := binary.LittleEndian.Uint32(prefix)
+	if size == 0 {
+		return fmt.Errorf("%w: LZ4 size prefix is zero", ErrInvalidTargetSize)
+	}
+
+	if int64(size) != int64(targetSize) {
+		return fmt.Errorf(
+			"%w: expected %d, LZ4 size prefix %d",
+			ErrDecodedSizeMismatch, targetSize, size,
+		)
+	}
+
+	return nil
+}
+
+// remaining reports the bytes still available inside the chunk stream.
+func (s *lz4ChunkSource) remaining() int {
+	if s.body != nil {
+		return s.body.remaining
+	}
+
+	return len(s.data)
+}
+
+// take consumes size bytes within the checked boundary, reusing scratch for streamed input.
+func (s *lz4ChunkSource) take(size int) ([]byte, error) {
+	if s.body == nil {
+		data := s.data[:size]
+		s.data = s.data[size:]
+
+		return data, nil
+	}
+
+	if !s.sizeVerified && size > max(cap(s.data), initialBlockReadBytes) {
+		s.data, _ = readBlockBodyStaged(s.data, s.body, size)
+	} else {
+		s.data = ensureLen(s.data, size)
+		_, _ = io.ReadFull(s.body, s.data)
+	}
+
+	// A read may return an error with the last requested byte of this chunk.
+	// Only the end of the whole body permits ignoring that error.
+	return s.data, s.body.err
+}
+
+// decode inflates framed chunks and uses earlier output as the LZ4 dictionary.
+func (s *lz4ChunkSource) decode(dst []byte, targetSize int) ([]byte, error) {
 	const lz4HistoryBytes = 64 * 1024
 
-	var target []byte
-
+	target := dst[:0]
+	fullOutput := s.sizeVerified || cap(dst) >= targetSize
 	outIdx := 0
-	offset := 0
 
 	for {
-		remainingData := len(data) - offset
-		if remainingData < 4 {
+		if remainingData := s.remaining(); remainingData < lz4ChunkHeaderBytes {
 			return nil, fmt.Errorf("%w: need 4 bytes header, have %d", ErrChunkStreamTruncated, remainingData)
 		}
 
-		cSize := int(data[offset]) | (int(data[offset+1]) << 8) | (int(data[offset+2]) << 16)
-		flags := data[offset+3]
-		offset += 4
+		header, err := s.take(lz4ChunkHeaderBytes)
+		if err != nil {
+			return nil, err
+		}
+
+		cSize := int(header[0]) | (int(header[1]) << 8) | (int(header[2]) << 16)
+		flags := header[3]
 
 		if (flags &^ 0x80) != 0 {
 			return nil, fmt.Errorf("%w: 0x%02x", ErrUnknownLZ4Flags, flags)
 		}
 
-		remainingData = len(data) - offset
+		remainingData := s.remaining()
 		if cSize <= 0 || cSize > remainingData {
 			return nil, fmt.Errorf("%w: %d (remaining %d)", ErrInvalidChunkSize, cSize, remainingData)
 		}
 
-		if target == nil {
+		if outIdx == 0 {
 			// A continuation needs a complete header after the first chunk.
-			if (flags&0x80) == 0 && len(data)-offset < 4 {
+			if (flags&0x80) == 0 && remainingData < lz4ChunkHeaderBytes {
 				return nil, fmt.Errorf(
 					"%w: need 4 bytes header, have %d",
-					ErrChunkStreamTruncated, len(data)-offset,
+					ErrChunkStreamTruncated, remainingData,
 				)
 			}
 
@@ -508,22 +564,45 @@ func decompressBlock(
 					ErrDecodedSizeMismatch, targetSize, ChunkSize,
 				)
 			}
-
-			target = ensureLen(dst, targetSize)
 		}
 
-		compressed := data[offset : offset+cSize]
-		offset += cSize
+		compressed, err := s.take(cSize)
+		if err != nil {
+			return nil, err
+		}
 
 		remaining := targetSize - outIdx
 		if remaining <= 0 {
 			return nil, ErrDecodeOverrun
 		}
 
+		end := outIdx + min(ChunkSize, remaining)
+		if len(target) < end {
+			switch {
+			case fullOutput:
+				target = ensureLen(dst, targetSize)
+
+			case cap(target) >= end:
+				target = target[:end]
+
+			default:
+				// Grow from decoded bytes on unverified input. A wider growth
+				// step limits the cost of copying the mip and its dictionary.
+				capacity := targetSize
+				if outIdx <= targetSize/4 {
+					capacity = max(end, 4*outIdx)
+				}
+
+				next := make([]byte, end, capacity)
+				copy(next, target[:outIdx])
+
+				target = next
+			}
+		}
+
 		// History ends before the destination even when both share the output buffer.
 		historyStart := max(0, outIdx-lz4HistoryBytes)
 		history := target[historyStart:outIdx:outIdx]
-		end := outIdx + min(ChunkSize, remaining)
 		output := target[outIdx:end:end]
 
 		n, err := lz4.UncompressBlockWithDict(compressed, output, history)
@@ -546,11 +625,11 @@ func decompressBlock(
 		return nil, fmt.Errorf("%w: expected %d, got %d", ErrDecodedSizeMismatch, targetSize, outIdx)
 	}
 
-	if offset != len(data) {
-		return nil, fmt.Errorf("%w: %d bytes left after decode", ErrBlockLengthMismatch, len(data)-offset)
+	if remaining := s.remaining(); remaining != 0 {
+		return nil, fmt.Errorf("%w: %d bytes left after decode", ErrBlockLengthMismatch, remaining)
 	}
 
-	return target, nil
+	return target[:outIdx], nil
 }
 
 // validateLegacyChunkStream checks complete framing before trying to decode a single block.

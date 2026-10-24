@@ -35,6 +35,13 @@ type blockHeader struct {
 	Size  int32  // compressed size
 }
 
+// lz4BlockReader tracks the declared body boundary and the first incomplete read.
+type lz4BlockReader struct {
+	r         io.Reader // source positioned at the LZ4 body
+	err       error     // transport error before the body is complete
+	remaining int       // body bytes still unread
+}
+
 // writeBlockData writes a block payload without its block table entry.
 func writeBlockData(w io.Writer, block *Block) error {
 	if block.Magic == BlockMagicLZ4 {
@@ -157,6 +164,26 @@ func readBlockBodyStaged(dst []byte, r io.Reader, size int) ([]byte, error) {
 	}
 
 	return data, nil
+}
+
+// Read keeps per-chunk reads inside the body and remembers errors between chunks.
+func (r *lz4BlockReader) Read(p []byte) (int, error) {
+	if r.err != nil {
+		return 0, r.err
+	}
+
+	if r.remaining == 0 {
+		return 0, io.EOF
+	}
+
+	n, err := r.r.Read(p[:min(len(p), r.remaining)])
+	r.remaining -= n
+
+	if err != nil && r.remaining != 0 {
+		r.err = err
+	}
+
+	return n, err
 }
 
 // ensureBlockHeaderSlots returns slots resized to n, allocating only when capacity is insufficient.

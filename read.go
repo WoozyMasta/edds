@@ -96,7 +96,7 @@ type ReadOptions struct {
 type Decoder struct {
 	img        *image.NRGBA
 	blockTable []blockHeader
-	blockData  []byte // stored block body, used directly for COPY
+	blockData  []byte // stored COPY or small LZ4 body, or streamed LZ4 chunk scratch
 	raw        []byte // LZ4 output, separate from blockData
 }
 
@@ -452,7 +452,22 @@ func (d *Decoder) readMip(r io.Reader, limits readLimits) (mipPayload, error) {
 		}
 	}
 
-	mipData, err := d.readLargestMipBlock(r, table[last], last, expectedSize, sizeVerified)
+	entry := table[last]
+
+	var mipData []byte
+
+	if entry.Magic == BlockMagicLZ4 && entry.Size > ChunkSize {
+		if buffered != nil {
+			// Never refill the buffer past the final body when reading chunk headers.
+			unbufferedBytes := max(0, int64(entry.Size)-int64(buffered.Buffered()))
+			input.remaining = min(input.remaining, unbufferedBytes)
+		}
+
+		mipData, err = d.readStreamedLZ4Mip(r, entry, last, expectedSize, sizeVerified)
+	} else {
+		mipData, err = d.readLargestMipBlock(r, entry, last, expectedSize, sizeVerified)
+	}
+
 	if err != nil {
 		return mipPayload{}, err
 	}
@@ -544,6 +559,63 @@ func (d *Decoder) readLargestMipBlock(
 	}
 
 	return decompressed, nil
+}
+
+// readStreamedLZ4Mip reads a validated table entry one compressed chunk at a time.
+func (d *Decoder) readStreamedLZ4Mip(
+	r io.Reader,
+	entry blockHeader,
+	index, expectedSize int,
+	sizeVerified bool,
+) ([]byte, error) {
+	size := int(entry.Size)
+	body := lz4BlockReader{r: r, remaining: size}
+	source := lz4ChunkSource{
+		data:         d.blockData,
+		body:         &body,
+		sizeVerified: sizeVerified,
+	}
+
+	prefix, err := source.take(lz4SizePrefixBytes)
+	if err == nil {
+		err = validateLZ4SizePrefix(prefix, expectedSize)
+	}
+
+	var raw []byte
+
+	if err == nil {
+		raw, err = source.decode(d.raw, expectedSize)
+	}
+
+	// A short body takes precedence over a malformed chunk, as with a full body read.
+	if err != nil && body.err == nil && body.remaining > 0 {
+		_, _ = io.CopyN(io.Discard, &body, int64(body.remaining))
+	}
+
+	if readErr := body.err; readErr != nil {
+		// Match the EOF handling of the corresponding whole-body read.
+		staged := !sizeVerified && size > cap(d.blockData)
+		bareEOF := readErr == io.EOF //nolint:errorlint // io.ReadFull only converts bare EOF.
+
+		if body.remaining < size && (bareEOF || (staged && errors.Is(readErr, io.EOF))) {
+			readErr = io.ErrUnexpectedEOF
+		}
+
+		return nil, fmt.Errorf(
+			"%w: mipmap %d: %w: %s: %w",
+			ErrReadBlockBody, index, ErrBlockBodyRead, entry.Magic, readErr,
+		)
+	}
+
+	d.blockData = source.data
+
+	if err != nil {
+		return nil, fmt.Errorf("%w: mipmap %d: %w", ErrDecompressBlock, index, err)
+	}
+
+	d.raw = raw
+
+	return raw, nil
 }
 
 // hasBlockTableMagic reports whether the next bytes begin a current EDDS block table.
