@@ -75,6 +75,21 @@ func (profile SwizzleProfile) String() string {
 	}
 }
 
+// isIdentity reports whether the profile preserves all four channels.
+func (profile SwizzleProfile) isIdentity() bool {
+	switch profile {
+	case SwizzleProfileNone,
+		SwizzleProfileAmbientSpecularMapGA,
+		SwizzleProfileNormalSpecularMapXYZS,
+		SwizzleProfileTerrainLayerTexture,
+		SwizzleProfileTerrainSuperTexture:
+		return true
+
+	default:
+		return false
+	}
+}
+
 // validateSwizzleProfile reports whether profile is supported for writing.
 func validateSwizzleProfile(profile SwizzleProfile) error {
 	switch profile {

@@ -38,7 +38,7 @@ type WriteOptions struct {
 // The input image or mip payloads must stay unchanged until the call returns.
 type Encoder struct {
 	mips          []*image.NRGBA // slot zero may borrow the input during a call
-	swizzledMips  []*image.NRGBA
+	swizzledMips  []*image.NRGBA // owned buffers for mips whose channels are remapped
 	payloads      [][]byte
 	blockPayloads [][]byte
 	blocks        []*Block // per-call descriptors may reference caller payloads
@@ -326,7 +326,7 @@ func prepareImageWrite(img image.Image, opts *WriteOptions, encoder *Encoder) (p
 		mips = encoder.mips
 	}
 
-	if cfg.SwizzleProfile != SwizzleProfileNone {
+	if !cfg.SwizzleProfile.isIdentity() {
 		swizzled := mips
 		if encoder != nil {
 			encoder.swizzledMips = ensureImageSlots(encoder.swizzledMips, len(mips))
