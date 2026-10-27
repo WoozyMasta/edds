@@ -37,8 +37,8 @@ type WriteOptions struct {
 // An Encoder is NOT safe for concurrent use; create one per worker goroutine.
 // The input image or mip payloads must stay unchanged until the call returns.
 type Encoder struct {
+	swizzledMip   *image.NRGBA   // owned pixel buffer shared by transformed mip levels
 	mips          []*image.NRGBA // slot zero may borrow the input during a call
-	swizzledMips  []*image.NRGBA // owned buffers for mips whose channels are remapped
 	payloads      [][]byte
 	blockPayloads [][]byte
 	blocks        []*Block // per-call descriptors may reference caller payloads
@@ -326,29 +326,21 @@ func prepareImageWrite(img image.Image, opts *WriteOptions, encoder *Encoder) (p
 		mips = encoder.mips
 	}
 
+	var swizzled *image.NRGBA
+
 	if !cfg.SwizzleProfile.isIdentity() {
-		swizzled := mips
 		if encoder != nil {
-			encoder.swizzledMips = ensureImageSlots(encoder.swizzledMips, len(mips))
-			swizzled = encoder.swizzledMips
+			swizzled = encoder.swizzledMip
 		}
 
-		for i, mip := range mips {
-			var dst *image.NRGBA
-
-			if encoder != nil {
-				dst = swizzled[i]
-			}
-
-			transformed, err := applySwizzleProfileInto(dst, mip, cfg.SwizzleProfile)
-			if err != nil {
-				return preparedWrite{}, err
-			}
-
-			swizzled[i] = transformed
+		// Geometry validation already checked the base mip's NRGBA size.
+		if swizzled == nil || cap(swizzled.Pix) < width*height*4 {
+			swizzled = image.NewNRGBA(mips[0].Rect)
 		}
 
-		mips = swizzled
+		if encoder != nil {
+			encoder.swizzledMip = swizzled
+		}
 	}
 
 	var payloads [][]byte
@@ -361,6 +353,18 @@ func prepareImageWrite(img image.Image, opts *WriteOptions, encoder *Encoder) (p
 	}
 
 	for i, mip := range mips {
+		if swizzled != nil {
+			// BCN finishes reading this mip before we reuse the pixels.
+			swizzled.Rect = mip.Rect
+			swizzled.Stride = mip.Rect.Dx() * 4
+			swizzled.Pix = swizzled.Pix[:swizzled.Stride*mip.Rect.Dy()]
+
+			mip, err = applySwizzleProfileInto(swizzled, mip, cfg.SwizzleProfile)
+			if err != nil {
+				return preparedWrite{}, err
+			}
+		}
+
 		var data []byte
 
 		if encoder == nil {

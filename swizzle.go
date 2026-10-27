@@ -120,44 +120,58 @@ func applySwizzleProfileInto(dst, src *image.NRGBA, profile SwizzleProfile) (*im
 		dst = image.NewNRGBA(src.Bounds())
 	}
 
-	for y := src.Bounds().Min.Y; y < src.Bounds().Max.Y; y++ {
-		for x := src.Bounds().Min.X; x < src.Bounds().Max.X; x++ {
-			srcOffset := src.PixOffset(x, y)
-			r, g, b, a := src.Pix[srcOffset], src.Pix[srcOffset+1], src.Pix[srcOffset+2], src.Pix[srcOffset+3]
+	if src.Rect.Empty() {
+		return dst, nil
+	}
 
-			switch profile {
-			case SwizzleProfileAlphaToRGB:
-				r, g, b, a = a, a, a, 255
+	rowBytes := 4 * src.Rect.Dx()
+	for y := range src.Rect.Dy() {
+		srcOffset := y * src.Stride
+		dstOffset := y * dst.Stride
+		srcRow := src.Pix[srcOffset : srcOffset+rowBytes]
+		dstRow := dst.Pix[dstOffset : dstOffset+rowBytes]
 
-			case SwizzleProfileNormalMapGA:
-				r, b, a = 0, 0, r
-
-			case SwizzleProfileNormalMapNOHQ:
-				r, b, a = 0, 0, 255-r
-
-			case SwizzleProfileSMDIToGS:
-				r, b, a = b, 0, 255
-
-			case SwizzleProfileTerrainNormalSpecularSYxX:
-				r, b, a = a, 0, r
+		switch profile {
+		case SwizzleProfileAlphaToRGB:
+			for i := 0; i < rowBytes; i += 4 {
+				a := srcRow[i+3]
+				out := dstRow[i : i+4]
+				out[0], out[1], out[2], out[3] = a, a, a, 255
 			}
 
-			dstOffset := dst.PixOffset(x, y)
-			dst.Pix[dstOffset], dst.Pix[dstOffset+1], dst.Pix[dstOffset+2], dst.Pix[dstOffset+3] = r, g, b, a
+		case SwizzleProfileNormalMapGA:
+			for i := 0; i < rowBytes; i += 4 {
+				in := srcRow[i : i+4]
+				out := dstRow[i : i+4]
+				out[0], out[1], out[2], out[3] = 0, in[1], 0, in[0]
+			}
+
+		case SwizzleProfileNormalMapNOHQ:
+			for i := 0; i < rowBytes; i += 4 {
+				in := srcRow[i : i+4]
+				out := dstRow[i : i+4]
+				out[0], out[1], out[2], out[3] = 0, in[1], 0, 255-in[0]
+			}
+
+		case SwizzleProfileSMDIToGS:
+			for i := 0; i < rowBytes; i += 4 {
+				in := srcRow[i : i+4]
+				out := dstRow[i : i+4]
+				out[0], out[1], out[2], out[3] = in[2], in[1], 0, 255
+			}
+
+		case SwizzleProfileTerrainNormalSpecularSYxX:
+			for i := 0; i < rowBytes; i += 4 {
+				in := srcRow[i : i+4]
+				out := dstRow[i : i+4]
+				out[0], out[1], out[2], out[3] = in[3], in[1], 0, in[0]
+			}
+
+		default:
+			// Identity profiles still fill dst when this helper is called directly.
+			copy(dstRow, srcRow)
 		}
 	}
 
 	return dst, nil
-}
-
-// ensureImageSlots resizes image slots to n, allocating only when capacity is insufficient.
-func ensureImageSlots(slots []*image.NRGBA, n int) []*image.NRGBA {
-	if cap(slots) < n {
-		next := make([]*image.NRGBA, n)
-		copy(next, slots)
-
-		return next
-	}
-
-	return slots[:n]
 }
