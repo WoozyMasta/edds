@@ -74,9 +74,11 @@ type normalizedCompressionOptions struct {
 	chunkSize int
 }
 
-// blockCompressor keeps temporary LZ4 buffers for repeated block compression.
+// blockCompressor reuses LZ4 state and scratch within one encoder.
 type blockCompressor struct {
-	compressBuf []byte
+	fast        *lz4.Compressor   // initialized on the first fast LZ4 block
+	hc          *lz4.CompressorHC // initialized only for explicit HC levels
+	compressBuf []byte            // scratch for one compressed chunk
 }
 
 // lz4ChunkSource reads from an in-memory stream or a size-bounded block reader.
@@ -276,13 +278,17 @@ func (c *blockCompressor) compressBlock(dst, data []byte, opts normalizedCompres
 
 	compressBuf := c.compressBuf[:maxCompressedSize]
 
-	var (
-		fastCompressor lz4.Compressor
-		hcCompressor   *lz4.CompressorHC
-	)
+	// LZ4 resets the match finder for each independent chunk.
+	if opts.mode == CompressionLZ4 && c.fast == nil {
+		c.fast = new(lz4.Compressor)
+	}
 
 	if opts.mode == CompressionLZ4HC && opts.hcLevel != 0 {
-		hcCompressor = &lz4.CompressorHC{Level: opts.hcLevel}
+		if c.hc == nil {
+			c.hc = new(lz4.CompressorHC)
+		}
+
+		c.hc.Level = opts.hcLevel
 	}
 
 	for i := 0; i < len(data); {
@@ -297,11 +303,11 @@ func (c *blockCompressor) compressBlock(dst, data []byte, opts normalizedCompres
 
 		switch opts.mode {
 		case CompressionLZ4:
-			cn, err = fastCompressor.CompressBlock(srcChunk, compressBuf)
+			cn, err = c.fast.CompressBlock(srcChunk, compressBuf)
 
 		case CompressionLZ4HC:
-			if hcCompressor != nil {
-				cn, err = hcCompressor.CompressBlock(srcChunk, compressBuf)
+			if opts.hcLevel != 0 {
+				cn, err = c.hc.CompressBlock(srcChunk, compressBuf)
 			} else {
 				cn, err = lz4.CompressBlockHC(srcChunk, compressBuf, 0, nil, nil)
 			}
