@@ -17,6 +17,11 @@ const (
 	// BlockMagicLZ4 marks an LZ4-compressed block.
 	BlockMagicLZ4 = "LZ4 "
 
+	// blockTableFieldBytes is the width of both magic and size fields.
+	blockTableFieldBytes = 4
+	// blockTableEntryBytes is the total width of one on-disk descriptor.
+	blockTableEntryBytes = 2 * blockTableFieldBytes
+
 	// initialBlockReadBytes caps allocation before receiving an unverified body.
 	initialBlockReadBytes = 32 << 10
 )
@@ -42,6 +47,41 @@ type lz4BlockReader struct {
 	remaining int       // body bytes still unread
 }
 
+// writeBlockTable serializes validated descriptors from smallest to largest mip.
+func writeBlockTable(w io.Writer, blocks []*Block) error {
+	if len(blocks) == 0 {
+		return nil
+	}
+
+	data := make([]byte, len(blocks)*blockTableEntryBytes)
+	for i, block := range blocks {
+		offset := (len(blocks) - 1 - i) * blockTableEntryBytes
+		entry := data[offset : offset+blockTableEntryBytes]
+		copy(entry[:blockTableFieldBytes], block.Magic)
+		// #nosec G115 -- Block size is validated.
+		binary.LittleEndian.PutUint32(entry[blockTableFieldBytes:], uint32(block.Size))
+	}
+
+	n, err := w.Write(data)
+	if err == nil {
+		if n == len(data) {
+			return nil
+		}
+
+		err = io.ErrShortWrite
+	}
+
+	// Report the first unwritten field, or the last field if all bytes were accepted.
+	offset := min(n, len(data)-1)
+	index := len(blocks) - 1 - offset/blockTableEntryBytes
+
+	if offset%blockTableEntryBytes < blockTableFieldBytes {
+		return fmt.Errorf("%w: mipmap %d: %w", ErrWriteBlockMagic, index, err)
+	}
+
+	return fmt.Errorf("%w: mipmap %d: %w", ErrWriteBlockSize, index, err)
+}
+
 // writeBlockData writes a block payload without its block table entry.
 func writeBlockData(w io.Writer, block *Block) error {
 	if block.Magic == BlockMagicLZ4 {
@@ -65,46 +105,76 @@ func writeBlockData(w io.Writer, block *Block) error {
 
 // readBlockTableInto reads block headers into a reusable slice.
 func readBlockTableInto(dst []blockHeader, r io.Reader, mipMapCount uint32) ([]blockHeader, error) {
+	if mipMapCount > defaultMaxReadMipMaps {
+		return nil, fmt.Errorf("%w: mipmaps %d exceeds %d", ErrReadLimitExceeded, mipMapCount, defaultMaxReadMipMaps)
+	}
+
 	hdrs := ensureBlockHeaderSlots(dst, int(mipMapCount))[:0]
-	for i := range mipMapCount {
-		var magicBytes [4]byte
+	data := make([]byte, int(mipMapCount)*blockTableEntryBytes)
+	read := 0
 
-		if _, err := io.ReadFull(r, magicBytes[:]); err != nil {
-			return nil, fmt.Errorf("%w: %d: %w", ErrBlockTableMagicRead, i, err)
+	for read < len(data) {
+		n, readErr := readWithProgress(r, data[read:])
+		read += n
+
+		// Check available descriptors before asking for more data or reporting a short read.
+		for len(hdrs) < read/blockTableEntryBytes {
+			index := len(hdrs)
+			offset := index * blockTableEntryBytes
+
+			entry, err := parseBlockTableEntry(data[offset:offset+blockTableEntryBytes], index)
+			if err != nil {
+				return nil, err
+			}
+
+			hdrs = append(hdrs, entry)
 		}
 
-		var magic string
-
-		switch magicBytes {
-		case [4]byte{'C', 'O', 'P', 'Y'}:
-			magic = BlockMagicCOPY
-
-		case [4]byte{'L', 'Z', '4', ' '}:
-			magic = BlockMagicLZ4
-
-		default:
-			// Keep the original bytes in the error path without allocating for known magic values.
-			magic = string(magicBytes[:])
+		// A full field takes precedence over an error returned with its final bytes.
+		if readErr != nil && (n == 0 || read%blockTableFieldBytes != 0) {
+			return nil, blockTableReadError(read, readErr)
 		}
-
-		var size int32
-
-		if err := binary.Read(r, binary.LittleEndian, &size); err != nil {
-			return nil, fmt.Errorf("%w: %d: %w", ErrBlockTableSizeRead, i, err)
-		}
-
-		if magic != BlockMagicCOPY && magic != BlockMagicLZ4 {
-			return nil, fmt.Errorf("%w: %d: %q", ErrBlockTableUnknownMagic, i, magic)
-		}
-
-		if size < 0 {
-			return nil, fmt.Errorf("%w: %d: %d", ErrBlockTableInvalidSize, i, size)
-		}
-
-		hdrs = append(hdrs, blockHeader{Magic: magic, Size: size})
 	}
 
 	return hdrs, nil
+}
+
+// parseBlockTableEntry validates a complete descriptor and decodes its signed size.
+func parseBlockTableEntry(data []byte, index int) (blockHeader, error) {
+	var magic string
+
+	switch [4]byte(data[:blockTableFieldBytes]) {
+	case [4]byte{'C', 'O', 'P', 'Y'}:
+		magic = BlockMagicCOPY
+
+	case [4]byte{'L', 'Z', '4', ' '}:
+		magic = BlockMagicLZ4
+
+	default:
+		return blockHeader{}, fmt.Errorf("%w: %d: %q", ErrBlockTableUnknownMagic, index, data[:blockTableFieldBytes])
+	}
+
+	size := int32(binary.LittleEndian.Uint32(data[blockTableFieldBytes:])) // #nosec G115 -- Read the signed wire value.
+	if size < 0 {
+		return blockHeader{}, fmt.Errorf("%w: %d: %d", ErrBlockTableInvalidSize, index, size)
+	}
+
+	return blockHeader{Magic: magic, Size: size}, nil
+}
+
+// blockTableReadError attributes a short read to the same field as separate ReadFull calls.
+func blockTableReadError(read int, err error) error {
+	//nolint:errorlint // io.ReadFull converts only bare EOF after reading a partial field.
+	if read%blockTableFieldBytes != 0 && err == io.EOF {
+		err = io.ErrUnexpectedEOF
+	}
+
+	index := read / blockTableEntryBytes
+	if read%blockTableEntryBytes < blockTableFieldBytes {
+		return fmt.Errorf("%w: %d: %w", ErrBlockTableMagicRead, index, err)
+	}
+
+	return fmt.Errorf("%w: %d: %w", ErrBlockTableSizeRead, index, err)
 }
 
 // readBlockBodyInto reads one block body into a reusable buffer.

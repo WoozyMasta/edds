@@ -5,7 +5,6 @@
 package edds
 
 import (
-	"encoding/binary"
 	"fmt"
 	"image"
 	"io"
@@ -463,27 +462,8 @@ func (p preparedWrite) writeTo(w io.Writer) error {
 		return fmt.Errorf("%w: %w", ErrWriteDDSHeader, err)
 	}
 
-	file, isFile := w.(*os.File)
-
-	// EDDS stores mip table entries from smallest to largest mip.
-	for i := len(p.blocks) - 1; i >= 0; i-- {
-		block := p.blocks[i]
-
-		var err error
-
-		if isFile {
-			_, err = file.WriteString(block.Magic)
-		} else {
-			_, err = w.Write([]byte(block.Magic))
-		}
-
-		if err != nil {
-			return fmt.Errorf("%w: mipmap %d: %w", ErrWriteBlockMagic, i, err)
-		}
-
-		if err := binary.Write(w, binary.LittleEndian, block.Size); err != nil {
-			return fmt.Errorf("%w: mipmap %d: %w", ErrWriteBlockSize, i, err)
-		}
+	if err := writeBlockTable(w, p.blocks); err != nil {
+		return err
 	}
 
 	// Payload order mirrors the table order.
