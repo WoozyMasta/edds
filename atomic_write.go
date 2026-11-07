@@ -33,8 +33,13 @@ func writeFileAtomic(path string, write func(*os.File) error) (err error) {
 		return err
 	}
 
+	modeErr := preserveWritePermissions(temp, path)
 	if err := temp.Close(); err != nil {
 		return fmt.Errorf("%w: close temporary file: %w", ErrAtomicWrite, err)
+	}
+
+	if modeErr != nil {
+		return fmt.Errorf("%w: preserve permissions for %q: %w", ErrAtomicWrite, path, modeErr)
 	}
 
 	if err := os.Rename(tempPath, path); err != nil {
