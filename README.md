@@ -133,6 +133,8 @@ if err != nil {
 }
 ```
 
+An I/O error during stream encoding can leave a partial EDDS in the writer.
+
 ### Batch encode/decode
 
 Use one `Encoder` or `Decoder` per worker goroutine to reuse internal buffers:

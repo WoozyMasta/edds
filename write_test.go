@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"errors"
 	"image"
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
@@ -23,6 +24,9 @@ type writeBoundsProbe struct {
 	seen        bool            // records the first request
 }
 
+// writeProbeFunc lets tests inject a write result at a specific stream offset.
+type writeProbeFunc func([]byte) (int, error)
+
 // Bounds permits one geometry request for preflight.
 func (img *writeBoundsProbe) Bounds() image.Rectangle {
 	if img.seen {
@@ -32,6 +36,11 @@ func (img *writeBoundsProbe) Bounds() image.Rectangle {
 	img.seen = true
 
 	return img.bounds
+}
+
+// Write forwards the bytes to the injected writer behavior.
+func (write writeProbeFunc) Write(p []byte) (int, error) {
+	return write(p)
 }
 
 // TestWriteImageGeometryPreflight verifies that invalid image geometry reaches neither BCn nor the output.
@@ -425,6 +434,72 @@ func TestWriteMipGeometry(t *testing.T) {
 			}
 
 			assertGeometryDestination(t, path, preEncoded.Bytes())
+		})
+	}
+}
+
+// TestEncodeWriteErrors checks error context and that encoding stops after a failed write.
+func TestEncodeWriteErrors(t *testing.T) {
+	t.Parallel()
+
+	const (
+		headerEnd = 4 + int(bcn.DDSHeaderSize)
+		copyStart = headerEnd + 2*blockTableEntryBytes
+		lz4Start  = copyStart + 256
+	)
+
+	// The small mip falls below the LZ4 cutoff and is written first as COPY.
+	mips := [][]byte{make([]byte, 1024), make([]byte, 256)}
+
+	for _, tc := range []struct {
+		name        string
+		want        error
+		offset      int
+		reportShort bool
+	}{
+		{name: "dds-magic", offset: 1, want: ErrWriteDDSMagic},
+		{name: "dds-header", offset: 5, want: ErrWriteDDSHeader},
+		{name: "table", offset: headerEnd + 5, want: ErrWriteBlockSize},
+		{name: "copy", offset: copyStart + 1, want: ErrWriteBlockPayload},
+		{name: "lz4-prefix", offset: lz4Start + 1, want: ErrWriteUncompressedSize},
+		{name: "lz4-chunks", offset: lz4Start + lz4SizePrefixBytes + 1, want: ErrWriteChunkStream},
+		{name: "short-copy-without-error", offset: copyStart + 1, want: ErrWriteBlockPayload, reportShort: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			remaining, failedWrites := tc.offset, 0
+
+			writeErr, cause := io.ErrClosedPipe, io.ErrClosedPipe
+			if tc.reportShort {
+				writeErr, cause = nil, io.ErrShortWrite
+			}
+
+			writer := writeProbeFunc(func(p []byte) (int, error) {
+				n := min(remaining, len(p))
+				remaining -= n
+
+				if n == len(p) {
+					return n, nil
+				}
+
+				failedWrites++
+
+				return n, writeErr
+			})
+
+			err := EncodeFromBlocksWithCompression(writer, bcn.FormatDXT5, 32, 32, mips, true)
+			if !errors.Is(err, tc.want) || !errors.Is(err, cause) {
+				t.Fatalf("encode error = %v, want %v wrapping %v", err, tc.want, cause)
+			}
+
+			if tc.offset >= copyStart && !errors.Is(err, ErrWriteBlockData) {
+				t.Fatalf("encode error = %v, want %v", err, ErrWriteBlockData)
+			}
+
+			if failedWrites != 1 {
+				t.Fatalf("failed writes = %d, want 1", failedWrites)
+			}
 		})
 	}
 }

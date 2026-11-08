@@ -63,12 +63,10 @@ func writeBlockTable(w io.Writer, blocks []*Block) error {
 	}
 
 	n, err := w.Write(data)
-	if err == nil {
-		if n == len(data) {
-			return nil
-		}
 
-		err = io.ErrShortWrite
+	err = blockWriteError(n, len(data), err)
+	if err == nil {
+		return nil
 	}
 
 	// Report the first unwritten field, or the last field if all bytes were accepted.
@@ -84,23 +82,37 @@ func writeBlockTable(w io.Writer, blocks []*Block) error {
 
 // writeBlockData writes a block payload without its block table entry.
 func writeBlockData(w io.Writer, block *Block) error {
+	payloadErr := ErrWriteBlockPayload
+
 	if block.Magic == BlockMagicLZ4 {
-		if err := binary.Write(w, binary.LittleEndian, block.UncompressedSize); err != nil {
+		var prefix [lz4SizePrefixBytes]byte
+
+		// #nosec G115 -- The uncompressed block size is validated.
+		binary.LittleEndian.PutUint32(prefix[:], uint32(block.UncompressedSize))
+
+		n, err := w.Write(prefix[:])
+		if err := blockWriteError(n, len(prefix), err); err != nil {
 			return fmt.Errorf("%w: %w", ErrWriteUncompressedSize, err)
 		}
 
-		if _, err := w.Write(block.Data); err != nil {
-			return fmt.Errorf("%w: %w", ErrWriteChunkStream, err)
-		}
-
-		return nil
+		payloadErr = ErrWriteChunkStream
 	}
 
-	if _, err := w.Write(block.Data); err != nil {
-		return fmt.Errorf("%w: %w", ErrWriteBlockPayload, err)
+	n, err := w.Write(block.Data)
+	if err := blockWriteError(n, len(block.Data), err); err != nil {
+		return fmt.Errorf("%w: %w", payloadErr, err)
 	}
 
 	return nil
+}
+
+// blockWriteError reports incomplete writes while preserving errors from the writer.
+func blockWriteError(n, size int, err error) error {
+	if err == nil && n != size {
+		return io.ErrShortWrite
+	}
+
+	return err
 }
 
 // readBlockTableInto reads block headers into a reusable slice.
