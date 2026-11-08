@@ -438,6 +438,60 @@ func TestWriteMipGeometry(t *testing.T) {
 	}
 }
 
+// TestWriteMipSRGB checks linear-light RGB filtering and ordinary alpha averaging.
+func TestWriteMipSRGB(t *testing.T) {
+	t.Parallel()
+
+	img := &image.NRGBA{
+		Pix:    bytes.Repeat([]byte{0, 64, 32, 0, 255, 64, 32, 255}, 2),
+		Stride: 8,
+		Rect:   image.Rect(0, 0, 2, 2),
+	}
+	base := bytes.Repeat([]byte{32, 64, 0, 0, 32, 64, 255, 255}, 2)
+	enc := NewEncoder()
+	path := filepath.Join(t.TempDir(), "mips.edds")
+
+	for _, tc := range []struct {
+		useSRGB bool
+		wantRed byte
+	}{
+		{useSRGB: false, wantRed: 128},
+		{useSRGB: true, wantRed: 188}, // sRGB encoding of 0.5 in linear light.
+	} {
+		opts := WriteOptions{
+			EncodeOptions: &bcn.EncodeOptions{UseSRGB: tc.useSRGB},
+		}
+
+		var stream bytes.Buffer
+
+		if err := enc.EncodeWithOptions(&stream, img, &opts); err != nil {
+			t.Fatal(err)
+		}
+
+		assertEncodedGeometry(t, stream.Bytes(), 2, 2, []int{16, 4})
+
+		body := stream.Bytes()[stream.Len()-20:]
+		if want := []byte{32, 64, tc.wantRed, 128}; !bytes.Equal(body[:4], want) {
+			t.Fatalf("UseSRGB=%t: smallest mip = %v, want %v", tc.useSRGB, body[:4], want)
+		}
+
+		if !bytes.Equal(body[4:], base) {
+			t.Fatalf("UseSRGB=%t: base mip changed: %v", tc.useSRGB, body[4:])
+		}
+
+		mip := bcn.GenerateMipmapsN(img, 2, tc.useSRGB)[1]
+		if want := []byte{tc.wantRed, 64, 32, 128}; !bytes.Equal(mip.Pix, want) {
+			t.Fatalf("BCN mip = %v, want %v", mip.Pix, want)
+		}
+
+		if err := WriteWithOptions(img, path, &opts); err != nil {
+			t.Fatal(err)
+		}
+
+		assertGeometryDestination(t, path, stream.Bytes())
+	}
+}
+
 // TestEncodeWriteErrors checks error context and that encoding stops after a failed write.
 func TestEncodeWriteErrors(t *testing.T) {
 	t.Parallel()

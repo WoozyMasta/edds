@@ -16,6 +16,7 @@ import (
 // WriteOptions configures fully customizable EDDS writing.
 type WriteOptions struct {
 	// EncodeOptions are passed directly to BCn encoder (quality/workers/etc.).
+	// UseSRGB enables linear-light RGB filtering when EDDS generates mipmaps.
 	EncodeOptions *bcn.EncodeOptions
 	// Compression configures EDDS block compression.
 	Compression CompressionOptions
@@ -315,13 +316,15 @@ func prepareImageWrite(img image.Image, opts *WriteOptions, encoder *Encoder) (p
 		return preparedWrite{}, err
 	}
 
+	useSRGB := cfg.EncodeOptions != nil && cfg.EncodeOptions.UseSRGB
+
 	var mips []*image.NRGBA
 
 	if encoder == nil {
-		mips = bcn.GenerateMipmapsN(img, mipMapCount, false)
+		mips = bcn.GenerateMipmapsN(img, mipMapCount, useSRGB)
 	} else {
 		// Lower levels in the tail remain available after a shorter chain.
-		encoder.mips = bcn.GenerateMipmapsInto(encoder.mips[:cap(encoder.mips)], img, mipMapCount, false)
+		encoder.mips = bcn.GenerateMipmapsInto(encoder.mips[:cap(encoder.mips)], img, mipMapCount, useSRGB)
 		mips = encoder.mips
 	}
 
