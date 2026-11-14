@@ -7,6 +7,7 @@ package edds
 import (
 	"bytes"
 	"encoding/binary"
+	"image"
 	"testing"
 )
 
@@ -81,5 +82,69 @@ func FuzzDecompressBlock(f *testing.F) {
 		}
 
 		_, _ = decompressBlock(nil, block, expectedSize, framing)
+	})
+}
+
+// FuzzDecodeBounded checks full EDDS decoding with small input and output limits.
+func FuzzDecodeBounded(f *testing.F) {
+	const (
+		inputLimit  = 4 << 10
+		pixelsLimit = 16 << 10
+	)
+
+	header := makeLZ4FixtureDDS(f, 1, nil, false)
+	f.Add(append(bytes.Clone(header), readFixtureCOPY...))
+	f.Add(append(header, readFixturePixel...))
+
+	single := makeLZ4FixtureChunk(f, []byte("\x40ABCD"), 0x80)
+	f.Add(makeLZ4FixtureDDS(f, 1, single, true))
+
+	first, last := dependentLZ4FixtureChunks(f)
+	f.Add(makeLZ4FixtureDDS(f, 5, append(first, last...), true))
+
+	opts := ReadOptions{
+		MaxMipMaps:      8,
+		MaxInputBytes:   inputLimit,
+		MaxBlockBytes:   inputLimit,
+		MaxDecodedBytes: pixelsLimit,
+		MaxImageBytes:   pixelsLimit,
+	}
+
+	f.Fuzz(func(t *testing.T, data []byte) {
+		if len(data) > inputLimit {
+			t.Skip()
+		}
+
+		seekable, seekErr := DecodeWithOptions(bytes.NewReader(data), &opts)
+		sequential, streamErr := DecodeWithOptions(bytes.NewBuffer(data), &opts)
+
+		// An end-size check can change which error surfaces on truncated data.
+		// Both transports should agree on whether a complete byte slice decodes.
+		if (seekErr == nil) != (streamErr == nil) {
+			t.Fatalf("seekable: %v; sequential: %v", seekErr, streamErr)
+		}
+
+		if seekErr != nil {
+			return
+		}
+
+		a, aOK := seekable.(*image.NRGBA)
+		b, bOK := sequential.(*image.NRGBA)
+
+		if !aOK || !bOK {
+			t.Fatalf("decoded image types = %T and %T, want *image.NRGBA", seekable, sequential)
+		}
+
+		bounds := a.Bounds()
+		if bounds.Empty() ||
+			bounds.Dx() > pixelsLimit/4/bounds.Dy() ||
+			len(a.Pix) > pixelsLimit ||
+			len(b.Pix) > pixelsLimit {
+			t.Fatalf("decoded size out of bounds: %v, %d and %d bytes", bounds, len(a.Pix), len(b.Pix))
+		}
+
+		if b.Bounds() != bounds || !bytes.Equal(a.Pix, b.Pix) {
+			t.Fatalf("decoded pixels differ across transports: %v and %v", bounds, b.Bounds())
+		}
 	})
 }

@@ -239,6 +239,18 @@ func TestReadBlockTablePreflight(t *testing.T) {
 			cause: ErrBlockTableInvalidSize,
 		},
 		{
+			name:  "truncated-magic",
+			table: smallCOPY + "LZ",
+			want:  ErrReadBlockTable,
+			cause: ErrBlockTableMagicRead,
+		},
+		{
+			name:  "unknown-magic",
+			table: smallCOPY + "BAD!\x04\x00\x00\x00",
+			want:  ErrReadBlockTable,
+			cause: ErrBlockTableUnknownMagic,
+		},
+		{
 			name:  "truncated-lz4-descriptor",
 			table: smallCOPY + "LZ4 \x08",
 			want:  ErrReadBlockTable,

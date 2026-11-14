@@ -3,7 +3,7 @@
 Minimal EDDS reader/writer for Arma/DayZ with LZ4 chunk-stream support.
 
 `edds` reads and writes EDDS files (DDS header + block table + block bodies),
-supports COPY/LZ4 blocks, and decodes the largest mipmap into RGBA.
+supports COPY/LZ4 blocks, and decodes the largest mipmap into NRGBA.
 
 ## Implemented
 
@@ -29,11 +29,14 @@ _ = img
 
 ### Read EDDS with limits
 
-By default, reads accept up to 32 mipmaps,
-1 GiB per block/decoded payload/image,
-and 2 GiB of sequential stream or legacy input.
-This accepts a 16K RGBA texture.
-Tighten limits when decoding untrusted files in a service:
+The decoder defaults allow up to 32 table entries
+and 1 GiB each for a stored block, decoded mip payload, and NRGBA image.
+The input budget is 2 GiB, capped below the platform's maximum native integer.
+It applies to the whole file for `ReadWithOptions`,
+and to bytes read or skipped from the starting position for `DecodeWithOptions`.
+A 16K RGBA top mip fits the per-image limit.
+
+Tighten these limits for untrusted input:
 
 ```go
 img, err := edds.ReadWithOptions("atlas.edds", &edds.ReadOptions{
@@ -55,6 +58,10 @@ if err != nil {
 }
 _ = cfg
 ```
+
+`ReadConfig` validates the DDS headers
+and reports dimensions and `color.NRGBAModel`.
+Decode limits and mip bodies are checked when reading the image.
 
 ### Write EDDS with mipmaps (BGRA8)
 
@@ -156,11 +163,21 @@ Copy the image if it must be retained.
 
 ## Notes
 
-* Writing supports `BGRA8`, `RGBA8`, `DXT1/3/5`, `BC4`, and `BC5`.
+* Writing supports `BGRA8`, `RGBA8`,
+  and `BC1` through `BC5`, with unsigned `BC4` and `BC5`.
+  The DDS FourCC codes for `BC1`, `BC2`, and `BC3` are
+  `DXT1`, `DXT3`, and `DXT5`, respectively.
   `WriteOptions.SwizzleProfile` can apply known Workbench channel transforms
   before encoding; EDDS does not store the selected profile.
-  Reading also supports DX10 `BC7`, signed `BC4`/`BC5`, `BGRX8`, `R8`,
-  `RG8`, `RGB10A2`, `R8S`, `RG8S`, `A8`, `RGB565`, `RGBA5551`, and `RGBA4444`.
-* `DXT3`, `BC4`, `BC5` may decode in tooling
+* Read-only formats include `DXT2` and `DXT4` (converted to straight alpha),
+  signed `BC4` and `BC5`, `BC7`, `BGRX8`, `R8`, `RG8`, `RGB10A2`,
+  `R8S`, `RG8S`, `A8`, `RGB565`, `RGBA5551`, and `RGBA4444`.
+* Legacy files without a block table carry a single mip.
+  The reader consumes the body through EOF and accepts a raw mip
+  of the exact size or an LZ4 chunk stream with an optional raw-size prefix.
+  Raw pixel rows must be tightly packed in a supported layout.
+  A leading `COPY` marker or `LZ4`
+  followed by an ASCII space selects the table parser.
+* `BC2` (`DXT3`), `BC4`, and `BC5` may decode in tooling
   but may not display correctly in-game/Workbench.
-* Only 2D textures are handled.
+* EDDS input maps to a single 2D texture.

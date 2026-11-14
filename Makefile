@@ -51,6 +51,7 @@ bench-reset:
 fuzz:
 	$(GO) test -run='^$$' -fuzz='^FuzzReadEDDSHeaders$$' -fuzztime=$(FUZZ_TIME) .
 	$(GO) test -run='^$$' -fuzz='^FuzzDecompressBlock$$' -fuzztime=$(FUZZ_TIME) .
+	$(GO) test -run='^$$' -fuzz='^FuzzDecodeBounded$$' -fuzztime=$(FUZZ_TIME) .
 
 .PHONY: download verify vet tidy tidy-check fmt fmt-check vulncheck lint lint-fix lint-names align align-fix
 

@@ -181,7 +181,7 @@ func TestLZ4RollingDictionary(t *testing.T) {
 	}
 }
 
-// TestLZ4DictionaryIsolation checks that dependent chunks need history from their own EDDS block.
+// TestLZ4DictionaryIsolation checks dictionary and COPY isolation across decoder reuse.
 func TestLZ4DictionaryIsolation(t *testing.T) {
 	t.Parallel()
 
@@ -200,6 +200,18 @@ func TestLZ4DictionaryIsolation(t *testing.T) {
 
 	if _, err := dec.Decode(bytes.NewReader(detached)); !errors.Is(err, ErrLZ4Decode) {
 		t.Fatalf("decode after a different block = %v, want %v", err, ErrLZ4Decode)
+	}
+
+	copyMip := makeReadFixture(t, newReadFixtureHeader(t), nil, readFixtureCOPY)
+
+	img, err := dec.Decode(bytes.NewBuffer(copyMip))
+	if err != nil {
+		t.Fatalf("decode COPY after LZ4: %v", err)
+	}
+
+	want := color.NRGBA{R: 'C', G: 'B', B: 'A', A: 'D'}
+	if got := img.At(0, 0); img.Bounds() != image.Rect(0, 0, 1, 1) || got != want {
+		t.Fatalf("COPY image = %v, pixel %v; want 1x1, %v", img.Bounds(), got, want)
 	}
 }
 
@@ -1010,7 +1022,7 @@ func TestExpectedDataLengthTable(t *testing.T) {
 	}
 }
 
-// TestWorkbenchCorpus checks format detection, mip counts, and decoded dimensions against Workbench fixtures.
+// TestWorkbenchCorpus checks format detection, mip counts, and image config against Workbench fixtures.
 func TestWorkbenchCorpus(t *testing.T) {
 	tests := []struct {
 		name   string
@@ -1052,6 +1064,15 @@ func TestWorkbenchCorpus(t *testing.T) {
 
 			if got := detectFormat(header, dx10); got != tc.format {
 				t.Fatalf("detectFormat() = %v, want %v", got, tc.format)
+			}
+
+			cfg, err := ReadConfig(path)
+			if err != nil {
+				t.Fatalf("ReadConfig: %v", err)
+			}
+
+			if cfg.Width != 256 || cfg.Height != 256 || cfg.ColorModel != color.NRGBAModel {
+				t.Fatalf("config = %+v, want 256x256 NRGBA", cfg)
 			}
 
 			img, err := Read(path)
@@ -1398,7 +1419,7 @@ func TestWriteFileAtomic(t *testing.T) {
 }
 
 // dependentLZ4FixtureChunks encodes ABCDEFGH followed by ABCDEFG12345 without the EDDS writer.
-func dependentLZ4FixtureChunks(t *testing.T) (first, last []byte) {
+func dependentLZ4FixtureChunks(t testing.TB) (first, last []byte) {
 	t.Helper()
 
 	// The first block is literal-only. The second matches seven bytes at
@@ -1408,7 +1429,7 @@ func dependentLZ4FixtureChunks(t *testing.T) (first, last []byte) {
 }
 
 // makeLZ4FixtureChunk frames one manually encoded LZ4 block with a size and flags.
-func makeLZ4FixtureChunk(t *testing.T, compressed []byte, flags byte) []byte {
+func makeLZ4FixtureChunk(t testing.TB, compressed []byte, flags byte) []byte {
 	t.Helper()
 
 	header := lz4FixtureSize(t, len(compressed)) | uint32(flags)<<24
@@ -1417,7 +1438,7 @@ func makeLZ4FixtureChunk(t *testing.T, compressed []byte, flags byte) []byte {
 }
 
 // makeLZ4FixtureDDS writes a one-row BGRA DDS fixture with current or legacy EDDS framing.
-func makeLZ4FixtureDDS(t *testing.T, width uint32, chunks []byte, table bool) []byte {
+func makeLZ4FixtureDDS(t testing.TB, width uint32, chunks []byte, table bool) []byte {
 	t.Helper()
 
 	// DDS file words, including the magic and the BGRA channel masks.
@@ -1453,7 +1474,7 @@ func makeLZ4FixtureDDS(t *testing.T, width uint32, chunks []byte, table bool) []
 }
 
 // lz4FixtureSize bounds fixture lengths to the 24-bit chunk-size field.
-func lz4FixtureSize(t *testing.T, size int) uint32 {
+func lz4FixtureSize(t testing.TB, size int) uint32 {
 	t.Helper()
 
 	if size < 0 || size > 0xffffff {
