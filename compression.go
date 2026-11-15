@@ -21,6 +21,8 @@ const (
 	lz4SizePrefixBytes = 4
 	// lz4ChunkHeaderBytes stores the compressed chunk size and flags.
 	lz4ChunkHeaderBytes = 4
+	// lz4MaxExpansionRatio bounds output bytes per stored byte.
+	lz4MaxExpansionRatio = 255
 	// maxCompressedStreamBytes leaves room for the prefix in the signed block size.
 	maxCompressedStreamBytes = maxInt32 - lz4SizePrefixBytes
 )
@@ -568,6 +570,18 @@ func (s *lz4ChunkSource) decode(dst []byte, targetSize int) ([]byte, error) {
 				return nil, fmt.Errorf(
 					"%w: expected %d, final chunk limit %d",
 					ErrDecodedSizeMismatch, targetSize, ChunkSize,
+				)
+			}
+
+			// A match-length extension adds at most 255 output bytes per input byte.
+			// Round up via division to avoid overflowing the stored size on 386.
+			streamSize := lz4ChunkHeaderBytes + remainingData
+			minStreamSize := 1 + (targetSize-1)/lz4MaxExpansionRatio
+
+			if streamSize < minStreamSize {
+				return nil, fmt.Errorf(
+					"%w: %d decoded bytes cannot fit in a %d-byte LZ4 stream",
+					ErrDecodedSizeMismatch, targetSize, streamSize,
 				)
 			}
 		}

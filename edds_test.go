@@ -230,6 +230,8 @@ func TestDependentLZ4FramingErrors(t *testing.T) {
 	badFlags[len(first)+3] |= 1
 
 	noProgress := append(makeLZ4FixtureChunk(t, []byte{0}, 0), chunks...)
+	invalidLast := makeLZ4FixtureChunk(t, []byte{0x10}, 0x80)
+	impossibleSize := bytes.Join([][]byte{first, invalidLast}, nil)
 
 	for _, tc := range []struct {
 		name string
@@ -245,6 +247,7 @@ func TestDependentLZ4FramingErrors(t *testing.T) {
 		{name: "truncated-payload", data: chunks[:len(chunks)-1], size: 20, want: ErrInvalidChunkSize},
 		{name: "trailing-data", data: append(bytes.Clone(chunks), 0), size: 20, want: ErrBlockLengthMismatch},
 		{name: "wrong-output-size", data: chunks, size: 21, want: ErrDecodedSizeMismatch},
+		{name: "impossible-output-size", data: impossibleSize, size: ChunkSize + 1, want: ErrDecodedSizeMismatch},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
