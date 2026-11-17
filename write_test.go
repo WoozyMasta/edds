@@ -49,6 +49,20 @@ func TestWriteImageGeometryPreflight(t *testing.T) {
 
 	const largestDimension = int(min(uint64(maxInt), maxUint32))
 
+	t.Run("nil-image", func(t *testing.T) {
+		t.Parallel()
+
+		var data bytes.Buffer
+
+		if err := Encode(&data, nil); !errors.Is(err, ErrNilImage) {
+			t.Errorf("encode nil image = %v, want %v", err, ErrNilImage)
+		}
+
+		if data.Len() != 0 {
+			t.Errorf("nil image wrote %d bytes", data.Len())
+		}
+	})
+
 	for _, tc := range []struct {
 		name   string
 		bounds image.Rectangle

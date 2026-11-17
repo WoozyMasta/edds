@@ -479,10 +479,14 @@ func (p preparedWrite) writeTo(w io.Writer) error {
 	return nil
 }
 
-// validateImageWrite checks image geometry and format before BCn allocates pixels or encodes mipmaps.
+// validateImageWrite checks for a missing image and validates geometry and format.
 func validateImageWrite(img image.Image, format bcn.Format, maxMipMaps int) (width, height, mipCount int, err error) {
 	if _, err := writeDDSPixelFormat(format); err != nil {
 		return 0, 0, 0, err
+	}
+
+	if img == nil {
+		return 0, 0, 0, ErrNilImage
 	}
 
 	bounds := img.Bounds()

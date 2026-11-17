@@ -19,6 +19,10 @@ Package-level [Read] and [Write] helpers operate on file paths.
 [EncodeFromBlocks] writes pre-encoded mipmap payloads
 to an io.Writer without re-encoding image pixels.
 
+Image-based encoding requires a non-nil image with valid pixels throughout its bounds.
+For slice-backed images, the stride and pixel storage must cover those bounds.
+A nil image interface returns [ErrNilImage].
+
 Encoder and Decoder reuse internal buffers for batch pipelines.
 They are not safe for concurrent use; create one per worker goroutine.
 Images returned by Decoder share its reusable pixel buffer

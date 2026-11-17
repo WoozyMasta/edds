@@ -9,6 +9,8 @@ import "errors"
 var (
 	// ErrSizeOverflow indicates a size or dimension exceeds supported limits.
 	ErrSizeOverflow = errors.New("size overflow")
+	// ErrNilImage indicates the encoder received a nil image interface.
+	ErrNilImage = errors.New("nil image")
 	// ErrInvalidFormat indicates unsupported format.
 	ErrInvalidFormat = errors.New("invalid format")
 	// ErrInvalidSwizzleProfile indicates an unsupported swizzle profile.
