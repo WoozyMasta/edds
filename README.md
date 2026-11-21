@@ -169,9 +169,11 @@ Copy the image if it must be retained.
   `DXT1`, `DXT3`, and `DXT5`, respectively.
   `WriteOptions.SwizzleProfile` can apply known Workbench channel transforms
   before encoding; EDDS does not store the selected profile.
-* Read-only formats include `DXT2` and `DXT4` (converted to straight alpha),
+* Read-only formats include `DXT2` and `DXT4`,
   signed `BC4` and `BC5`, `BC7`, `BGRX8`, `R8`, `RG8`, `RGB10A2`,
   `R8S`, `RG8S`, `A8`, `RGB565`, `RGBA5551`, and `RGBA4444`.
+* Decoding converts `DXT2`, `DXT4`, and DX10 textures marked as
+  premultiplied to straight alpha.
 * Legacy files without a block table carry a single mip.
   The reader consumes the body through EOF and accepts a raw mip
   of the exact size or an LZ4 chunk stream with an optional raw-size prefix.

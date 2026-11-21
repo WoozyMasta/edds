@@ -47,6 +47,12 @@ const (
 	// dx10MiscTextureCube is the DX10 miscellaneous flag that marks a cubemap.
 	dx10MiscTextureCube = 0x4
 
+	// dx10AlphaModeMask selects the low three bits of MiscFlags2.
+	dx10AlphaModeMask = 0x7
+
+	// dx10AlphaModePremultiplied marks premultiplied color channels.
+	dx10AlphaModePremultiplied = 0x2
+
 	// minStoredLZ4Size covers the raw-size prefix, first chunk header, and nonempty chunk data.
 	minStoredLZ4Size = 4 + 4 + 1
 
@@ -111,9 +117,10 @@ type readLimits struct {
 
 // mipPayload holds the validated header and raw bytes of the largest mip.
 type mipPayload struct {
-	header *bcn.DDSHeader // validated texture dimensions and pixel format
-	data   []byte         // largest mip bytes after container decompression
-	format bcn.Format     // pixel format used by the BCN decoder
+	header        *bcn.DDSHeader // validated texture dimensions
+	data          []byte         // largest mip bytes after container decompression
+	format        bcn.Format     // pixel format used by the BCN decoder
+	premultiplied bool           // whether to convert RGB to straight alpha after decoding
 }
 
 // limitedReader tracks input bytes and permits an EOF probe only for legacy payloads.
@@ -388,6 +395,12 @@ func (d *Decoder) readMip(r io.Reader, limits readLimits) (mipPayload, error) {
 		return mipPayload{}, err
 	}
 
+	payload := mipPayload{
+		header:        header,
+		format:        format,
+		premultiplied: hasPremultipliedAlpha(header.PixelFormat, dx10),
+	}
+
 	var hasBlockTable bool
 
 	if seeker != nil {
@@ -409,7 +422,9 @@ func (d *Decoder) readMip(r io.Reader, limits readLimits) (mipPayload, error) {
 			return mipPayload{}, err
 		}
 
-		return mipPayload{header: header, data: mipData, format: format}, nil
+		payload.data = mipData
+
+		return payload, nil
 	}
 
 	mipMapCount, err := readMipMapCount(header, limits)
@@ -472,7 +487,9 @@ func (d *Decoder) readMip(r io.Reader, limits readLimits) (mipPayload, error) {
 		return mipPayload{}, err
 	}
 
-	return mipPayload{header: header, data: mipData, format: format}, nil
+	payload.data = mipData
+
+	return payload, nil
 }
 
 // decodePayload converts the selected EDDS mip payload into an NRGBA image.
@@ -499,18 +516,25 @@ func decodePayload(dst *image.NRGBA, payload mipPayload, opts *ReadOptions) (*im
 		return nil, fmt.Errorf("%w: %w", ErrDecodeImage, err)
 	}
 
-	unpremultiplyDDS(img.Pix, payload.header.PixelFormat)
+	if payload.premultiplied {
+		unpremultiplyDDS(img.Pix)
+	}
 
 	return img, nil
 }
 
-// unpremultiplyDDS converts DXT2 and DXT4 pixels to straight alpha in place.
-func unpremultiplyDDS(pix []byte, pf bcn.DDSPixelFormat) {
-	if pf.Flags&bcn.DDSPFFourCC == 0 ||
-		(pf.FourCC != makeFourCC('D', 'X', 'T', '2') && pf.FourCC != makeFourCC('D', 'X', 'T', '4')) {
-		return
+// hasPremultipliedAlpha reports the explicit DDS alpha mode or the legacy FourCC convention.
+func hasPremultipliedAlpha(pf bcn.DDSPixelFormat, dx10 *bcn.DDSHeaderDX10) bool {
+	if dx10 != nil {
+		return dx10.MiscFlags2&dx10AlphaModeMask == dx10AlphaModePremultiplied
 	}
 
+	return pf.Flags&bcn.DDSPFFourCC != 0 &&
+		(pf.FourCC == makeFourCC('D', 'X', 'T', '2') || pf.FourCC == makeFourCC('D', 'X', 'T', '4'))
+}
+
+// unpremultiplyDDS converts premultiplied pixels to straight alpha in place.
+func unpremultiplyDDS(pix []byte) {
 	colors := ddsStraightAlpha()
 
 	for ; len(pix) >= 4; pix = pix[4:] {

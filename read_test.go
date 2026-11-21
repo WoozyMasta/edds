@@ -319,20 +319,25 @@ func TestReadBlockTablePreflight(t *testing.T) {
 func TestReadTextureCompatibility(t *testing.T) {
 	t.Parallel()
 
+	bgraPixel := color.NRGBA{R: 'C', G: 'B', B: 'A', A: 'D'}
+
 	for _, tc := range []struct {
 		name   string
 		body   string
 		change func(*bcn.DDSHeader)
 		dx10   *bcn.DDSHeaderDX10
+		want   color.NRGBA
 	}{
 		{
 			name:   "current-depth-zero",
 			body:   readFixtureCOPY,
 			change: func(h *bcn.DDSHeader) { h.Depth = 0 },
+			want:   bgraPixel,
 		},
 		{
 			name: "legacy-depth-one-with-unused-mip-count",
 			body: readFixturePixel,
+			want: bgraPixel,
 			change: func(h *bcn.DDSHeader) {
 				h.Flags |= bcn.DDSFlagDepth
 				h.Caps |= bcn.DDSCapsMipmap
@@ -342,6 +347,7 @@ func TestReadTextureCompatibility(t *testing.T) {
 		{
 			name: "current-mip-flag-without-cap",
 			body: readFixtureCOPY,
+			want: bgraPixel,
 			change: func(h *bcn.DDSHeader) {
 				h.Flags |= bcn.DDSFlagMipmapCount
 				h.MipMapCount = 2
@@ -351,6 +357,13 @@ func TestReadTextureCompatibility(t *testing.T) {
 			name: "dx10-2d",
 			body: readFixtureCOPY,
 			dx10: &bcn.DDSHeaderDX10{DXGIFormat: 87, ResourceDimension: 3, ArraySize: 1},
+			want: bgraPixel,
+		},
+		{
+			name: "dx10-premultiplied-alpha",
+			body: "COPY\x04\x00\x00\x00\x40\x10\x20\x80",
+			dx10: &bcn.DDSHeaderDX10{DXGIFormat: 28, ResourceDimension: 3, ArraySize: 1, MiscFlags2: 0x102},
+			want: color.NRGBA{R: 128, G: 32, B: 64, A: 128},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -384,8 +397,8 @@ func TestReadTextureCompatibility(t *testing.T) {
 					t.Fatalf("%s decode bounds or model differ from config", reader.name)
 				}
 
-				if got := img.At(0, 0); got != (color.NRGBA{R: 'C', G: 'B', B: 'A', A: 'D'}) {
-					t.Fatalf("%s pixel = %v, want the fixture BGRA pixel converted to NRGBA", reader.name, got)
+				if got := img.At(0, 0); got != tc.want {
+					t.Fatalf("%s pixel = %v, want %v", reader.name, got, tc.want)
 				}
 			}
 		})
