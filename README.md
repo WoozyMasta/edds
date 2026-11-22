@@ -161,6 +161,14 @@ Images returned by `Decoder` share its reusable pixel buffer
 and remain valid only until the next decode call on the same decoder.
 Copy the image if it must be retained.
 
+Reusable instances can retain large buffers from earlier textures
+while processing smaller ones.
+To make these buffers eligible for garbage collection,
+drop references to the old instance.
+Images returned by a decoder can keep its pixel buffer alive,
+so drop those references as well.
+Use a fresh instance to continue processing.
+
 ## Notes
 
 * Writing supports `BGRA8`, `RGBA8`,
