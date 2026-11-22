@@ -411,6 +411,8 @@ func prepareBlockWrite(
 		blocks = encoder.blocks
 	}
 
+	var fileCompressor blockCompressor
+
 	for i, mip := range mipmaps {
 		if compression.mode == CompressionNone {
 			size, err := i32FromInt(len(mip))
@@ -429,7 +431,8 @@ func prepareBlockWrite(
 		)
 
 		if encoder == nil {
-			block, err = compressBlockWithOptions(mip, compression)
+			// Each mip keeps its own output buffer until serialization.
+			block, _, err = fileCompressor.compressBlock(nil, mip, compression)
 		} else {
 			block, payload, err = encoder.compressor.compressBlock(encoder.blockPayloads[i], mip, compression)
 		}
