@@ -14,6 +14,35 @@ and this project adheres to [Semantic Versioning][].
 ### Removed
 -->
 
+## Unreleased
+
+### Changed
+
+* Reduce memory use when decoding COPY and large LZ4 mipmaps.
+* Reduce allocations when writing mip chains
+  with LZ4 compression or channel swizzles.
+* Remove the direct dependency on `golang.org/x/sys`.
+
+### Fixed
+
+* Validate texture geometry, mip tables, and LZ4 framing.
+  Limit allocations for truncated blocks
+  and reject impossible LZ4 output sizes before allocating.
+* Enforce `MaxInputBytes` on stream reads, including skipped mipmaps.
+  Decode from the reader's starting position and accept short legacy textures,
+  including payloads that end exactly at the limit.
+* Report `color.NRGBAModel` from `ReadConfig`, matching decoded images.
+* Decode DXT2 and DXT4 to straight alpha.
+  Apply the same conversion when a DX10 header declares premultiplied alpha.
+* Validate compression options and mip geometry before encoding,
+  and return `ErrNilImage` for a nil source image.
+* Write the correct DDS linear size for block-compressed textures.
+* Honor `EncodeOptions.UseSRGB` when generating mipmaps.
+* Release references to caller-owned images and mip payloads after encoding.
+* Preserve Unix permission bits when replacing a regular file
+  if the owner and group match the temporary file.
+* Report short EDDS block writes as `io.ErrShortWrite`.
+
 ## [0.4.0][] - 2026-08-02
 
 ### Added
