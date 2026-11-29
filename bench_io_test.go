@@ -20,6 +20,9 @@ const (
 
 	// benchImageHeight is the source texture height in pixels for the I/O benchmarks.
 	benchImageHeight = 1024
+
+	// benchBasePixels is the number of pixels in one source image.
+	benchBasePixels = benchImageWidth * benchImageHeight
 )
 
 // benchCompressionCase names one compression mode used by benchmark matrices.
@@ -31,14 +34,16 @@ type benchCompressionCase struct {
 // BenchmarkStageGenerateMipmaps measures generation of a full mip chain down to 1x1.
 func BenchmarkStageGenerateMipmaps(b *testing.B) {
 	img := benchImage(benchImageWidth, benchImageHeight)
+	pixels := benchMipPixels(benchImageWidth, benchImageHeight, 0) - benchBasePixels
 
 	b.ReportAllocs()
-	b.SetBytes(int64(len(img.Pix)))
 	b.ResetTimer()
 
 	for range b.N {
 		benchMipmaps(b, img, 0)
 	}
+
+	benchReportPixelRate(b, pixels)
 }
 
 // BenchmarkStageGenerateMipmapsByLimit compares generation capped at one and four levels.
@@ -53,13 +58,17 @@ func BenchmarkStageGenerateMipmapsByLimit(b *testing.B) {
 		{name: "Max1", maxMipMaps: 1},
 	} {
 		b.Run(tc.name, func(b *testing.B) {
+			// The input already is the base mip; only smaller levels are generated.
+			pixels := benchMipPixels(benchImageWidth, benchImageHeight, tc.maxMipMaps) - benchBasePixels
+
 			b.ReportAllocs()
-			b.SetBytes(int64(len(img.Pix)))
 			b.ResetTimer()
 
 			for range b.N {
 				benchMipmaps(b, img, tc.maxMipMaps)
 			}
+
+			benchReportPixelRate(b, pixels)
 		})
 	}
 }
@@ -69,14 +78,16 @@ func BenchmarkStageEncodeMipChainDXT5(b *testing.B) {
 	img := benchImage(benchImageWidth, benchImageHeight)
 	opts := benchWriteOptionsDXT5()
 	mips := benchMipmaps(b, img, opts.MaxMipMaps)
+	pixels := benchMipPixels(benchImageWidth, benchImageHeight, len(mips))
 
 	b.ReportAllocs()
-	b.SetBytes(benchImageBytes(mips))
 	b.ResetTimer()
 
 	for range b.N {
 		benchPayloads(b, mips, opts.Format, opts.EncodeOptions)
 	}
+
+	benchReportPixelRate(b, pixels)
 }
 
 // BenchmarkStageCompressBlocksDXT5 compares COPY, LZ4, and LZ4HC on pre-encoded DXT5 mips.
@@ -97,7 +108,11 @@ func BenchmarkStageCompressBlocksDXT5(b *testing.B) {
 			storedBytes := benchStoredPayloadBytes(b, payloads, tc.opts)
 
 			b.ReportAllocs()
-			b.SetBytes(payloadBytes)
+
+			if compression.mode != CompressionNone {
+				b.SetBytes(payloadBytes)
+			}
+
 			b.ResetTimer()
 
 			for range b.N {
@@ -130,7 +145,7 @@ func BenchmarkContainerWriteFromBlocksDXT5(b *testing.B) {
 			storedBytes := benchStoredPayloadBytes(b, payloads, tc.opts)
 
 			b.ReportAllocs()
-			b.SetBytes(payloadBytes)
+			b.SetBytes(storedBytes)
 			b.ResetTimer()
 
 			for range b.N {
@@ -159,7 +174,6 @@ func BenchmarkMainFlowWriteDXT5(b *testing.B) {
 	opts := benchWriteOptionsDXT5()
 
 	b.ReportAllocs()
-	b.SetBytes(int64(len(img.Pix)))
 	b.ResetTimer()
 
 	for range b.N {
@@ -167,6 +181,8 @@ func BenchmarkMainFlowWriteDXT5(b *testing.B) {
 			b.Fatalf("write: %v", err)
 		}
 	}
+
+	benchReportPixelRate(b, benchBasePixels)
 }
 
 // BenchmarkMainFlowEncodeDXT5Reuse measures DXT5 stream encoding with a reusable encoder and buffer.
@@ -178,7 +194,6 @@ func BenchmarkMainFlowEncodeDXT5Reuse(b *testing.B) {
 	var buf bytes.Buffer
 
 	b.ReportAllocs()
-	b.SetBytes(int64(len(img.Pix)))
 	b.ResetTimer()
 
 	for range b.N {
@@ -188,6 +203,8 @@ func BenchmarkMainFlowEncodeDXT5Reuse(b *testing.B) {
 			b.Fatalf("encode: %v", err)
 		}
 	}
+
+	benchReportPixelRate(b, benchBasePixels)
 }
 
 // BenchmarkMainFlowWriteBGRA8 measures writing an LZ4-compressed BGRA8 mip chain from source pixels.
@@ -197,7 +214,6 @@ func BenchmarkMainFlowWriteBGRA8(b *testing.B) {
 	opts := benchWriteOptionsBGRA8()
 
 	b.ReportAllocs()
-	b.SetBytes(int64(len(img.Pix)))
 	b.ResetTimer()
 
 	for range b.N {
@@ -205,6 +221,8 @@ func BenchmarkMainFlowWriteBGRA8(b *testing.B) {
 			b.Fatalf("write: %v", err)
 		}
 	}
+
+	benchReportPixelRate(b, benchBasePixels)
 }
 
 // BenchmarkMainFlowReadDXT5 measures reading the largest mip from an LZ4-compressed DXT5 file.
@@ -214,7 +232,6 @@ func BenchmarkMainFlowReadDXT5(b *testing.B) {
 	path := benchInputPath(b, img, opts)
 
 	b.ReportAllocs()
-	b.SetBytes(int64(len(img.Pix)))
 	b.ResetTimer()
 
 	for range b.N {
@@ -222,6 +239,8 @@ func BenchmarkMainFlowReadDXT5(b *testing.B) {
 			b.Fatalf("read: %v", err)
 		}
 	}
+
+	benchReportPixelRate(b, benchBasePixels)
 }
 
 // BenchmarkMainFlowDecodeDXT5Reuse measures DXT5 stream decoding with a reusable decoder.
@@ -239,7 +258,6 @@ func BenchmarkMainFlowDecodeDXT5Reuse(b *testing.B) {
 	dec := NewDecoder()
 
 	b.ReportAllocs()
-	b.SetBytes(int64(len(img.Pix)))
 	b.ResetTimer()
 
 	for range b.N {
@@ -247,6 +265,8 @@ func BenchmarkMainFlowDecodeDXT5Reuse(b *testing.B) {
 			b.Fatalf("decode: %v", err)
 		}
 	}
+
+	benchReportPixelRate(b, benchBasePixels)
 }
 
 // BenchmarkMainFlowReadBGRA8 measures reading the largest mip from an LZ4-compressed BGRA8 file.
@@ -256,7 +276,6 @@ func BenchmarkMainFlowReadBGRA8(b *testing.B) {
 	path := benchInputPath(b, img, opts)
 
 	b.ReportAllocs()
-	b.SetBytes(int64(len(img.Pix)))
 	b.ResetTimer()
 
 	for range b.N {
@@ -264,6 +283,8 @@ func BenchmarkMainFlowReadBGRA8(b *testing.B) {
 			b.Fatalf("read: %v", err)
 		}
 	}
+
+	benchReportPixelRate(b, benchBasePixels)
 }
 
 // benchImage builds a deterministic image used by IO benchmarks.
@@ -365,18 +386,34 @@ func benchPayloadBytes(payloads [][]byte) int64 {
 	return total
 }
 
-// benchImageBytes computes total source image bytes for throughput reporting.
-func benchImageBytes(mips []*image.NRGBA) int64 {
+// benchMipPixels counts pixels across the requested mip levels, including the base level.
+func benchMipPixels(width, height, maxLevels int) int64 {
 	var total int64
 
-	for _, mip := range mips {
-		total += int64(len(mip.Pix))
+	for level := 0; maxLevels <= 0 || level < maxLevels; level++ {
+		total += int64(width) * int64(height)
+
+		if width == 1 && height == 1 {
+			break
+		}
+
+		width, height = mipDimension(width, 1), mipDimension(height, 1)
 	}
 
 	return total
 }
 
-// benchStoredPayloadBytes computes total EDDS block table size for one compression mode.
+// benchReportPixelRate reports megapixels per second for the timed benchmark iterations.
+func benchReportPixelRate(b *testing.B, pixelsPerOp int64) {
+	b.StopTimer()
+
+	seconds := b.Elapsed().Seconds()
+	if pixelsPerOp > 0 && seconds > 0 {
+		b.ReportMetric(float64(pixelsPerOp)*float64(b.N)/seconds/1e6, "MPix/s")
+	}
+}
+
+// benchStoredPayloadBytes computes the size of the stored EDDS block bodies.
 func benchStoredPayloadBytes(b *testing.B, payloads [][]byte, compressionOpts CompressionOptions) int64 {
 	b.Helper()
 
