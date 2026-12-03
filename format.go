@@ -64,6 +64,15 @@ func detectFormat(header *bcn.DDSHeader, dx10 *bcn.DDSHeaderDX10) bcn.Format {
 				return bcn.FormatBGRA8
 			}
 		}
+
+		if pf.RGBBitCount == 32 &&
+			pf.Flags&bcn.DDSPFAlphaPixels == 0 &&
+			pf.RBitMask == 0x00ff0000 &&
+			pf.GBitMask == 0x0000ff00 &&
+			pf.BBitMask == 0x000000ff &&
+			pf.ABitMask == 0 {
+			return bcn.FormatBGRX8
+		}
 	}
 
 	if (pf.Flags & bcn.DDSPFLuminance) != 0 {

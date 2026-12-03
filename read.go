@@ -94,6 +94,20 @@ type ReadOptions struct {
 	MaxInputBytes int64
 }
 
+// Metadata describes EDDS levels in display order, starting with the largest.
+type Metadata struct {
+	Mips   []MipMetadata // Levels available from this stream.
+	Format bcn.Format    // Pixel encoding shared by all levels.
+}
+
+// MipMetadata describes one encoded EDDS block.
+type MipMetadata struct {
+	Compression string // Block marker, or empty for a legacy stream.
+	Width       int    // Width in pixels.
+	Height      int    // Height in pixels.
+	EncodedSize int    // Stored block size, or zero when unknown.
+}
+
 // Decoder decodes EDDS streams while reusing internal buffers across calls.
 //
 // A Decoder is NOT safe for concurrent use.
@@ -221,6 +235,25 @@ func DecodeWithOptions(r io.Reader, opts *ReadOptions) (image.Image, error) {
 	return NewDecoder().DecodeWithOptions(r, opts)
 }
 
+// DecodeMetadata reads EDDS headers and the block table without decoding payloads.
+func DecodeMetadata(r io.Reader) (Metadata, error) {
+	limits, err := normalizeReadLimits(nil)
+	if err != nil {
+		return Metadata{}, err
+	}
+
+	var metadata Metadata
+
+	_, err = NewDecoder().readMip(r, limits, 0, &metadata)
+
+	return metadata, err
+}
+
+// DecodeMip decodes the selected level, numbered from the largest image.
+func DecodeMip(r io.Reader, level int, opts *ReadOptions) (image.Image, error) {
+	return NewDecoder().decodeMip(r, level, opts)
+}
+
 // ReadWithOptions reads and decodes an EDDS file with the given options.
 // Nil opts uses default decoding (no DecodeOptions passed to bcn).
 func ReadWithOptions(path string, opts *ReadOptions) (image.Image, error) {
@@ -242,7 +275,7 @@ func ReadWithOptions(path string, opts *ReadOptions) (image.Image, error) {
 
 	var decoder Decoder
 
-	payload, err := decoder.readMip(f, limits)
+	payload, err := decoder.readMip(f, limits, 0, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -269,12 +302,17 @@ func (d *Decoder) Decode(r io.Reader) (image.Image, error) {
 // Current EDDS decoding stops after one image, with bounded read-ahead on non-seekable input.
 // Legacy decoding reads to EOF.
 func (d *Decoder) DecodeWithOptions(r io.Reader, opts *ReadOptions) (image.Image, error) {
+	return d.decodeMip(r, 0, opts)
+}
+
+// decodeMip validates limits and updates the decoder's reusable output.
+func (d *Decoder) decodeMip(r io.Reader, level int, opts *ReadOptions) (image.Image, error) {
 	limits, err := normalizeReadLimits(opts)
 	if err != nil {
 		return nil, err
 	}
 
-	payload, err := d.readMip(r, limits)
+	payload, err := d.readMip(r, limits, level, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -367,8 +405,8 @@ func normalizeReadLimits(opts *ReadOptions) (readLimits, error) {
 	return limits, nil
 }
 
-// readMip reads the largest mip with the file or stream's bounded transport.
-func (d *Decoder) readMip(r io.Reader, limits readLimits) (mipPayload, error) {
+// readMip reads one selected level or reports metadata without reading any body.
+func (d *Decoder) readMip(r io.Reader, limits readLimits, level int, metadata *Metadata) (mipPayload, error) {
 	var (
 		input    *limitedReader
 		seeker   *limitedReadSeeker
@@ -415,6 +453,17 @@ func (d *Decoder) readMip(r io.Reader, limits readLimits) (mipPayload, error) {
 	}
 
 	if !hasBlockTable {
+		if level != 0 {
+			return mipPayload{}, fmt.Errorf("EDDS mip level %d is unavailable", level)
+		}
+
+		if metadata != nil {
+			metadata.Format = format
+			metadata.Mips = []MipMetadata{{Width: int(header.Width), Height: int(header.Height)}}
+
+			return mipPayload{}, nil
+		}
+
 		input.probeEOF = true
 
 		mipData, err := d.readLegacySingleBlock(r, expectedSize, limits)
@@ -450,24 +499,57 @@ func (d *Decoder) readMip(r io.Reader, limits readLimits) (mipPayload, error) {
 		return mipPayload{}, err
 	}
 
-	last := len(table) - 1
+	if metadata != nil {
+		metadata.Format = format
+		metadata.Mips = make([]MipMetadata, len(table))
+
+		for index := range metadata.Mips {
+			entry := table[len(table)-1-index]
+			metadata.Mips[index] = MipMetadata{
+				Width:       mipDimension(int(header.Width), index),
+				Height:      mipDimension(int(header.Height), index),
+				EncodedSize: int(entry.Size), Compression: entry.Magic,
+			}
+		}
+
+		return mipPayload{}, nil
+	}
+
+	if level < 0 || level >= len(table) {
+		return mipPayload{}, fmt.Errorf("EDDS mip level %d is unavailable", level)
+	}
+
+	index := len(table) - 1 - level
+	header.Width = max(1, header.Width>>level)
+	header.Height = max(1, header.Height>>level)
+
+	expectedSize, err = expectedReadDataLength(format, int(header.Width), int(header.Height), limits)
+	if err != nil {
+		return mipPayload{}, err
+	}
 
 	var sizeVerified bool
 
 	if seeker != nil {
-		sizeVerified, err = seeker.seekToLargestBlock(storedBytes, int64(table[last].Size))
+		var skipped int64
+
+		for _, entry := range table[:index] {
+			skipped += int64(entry.Size)
+		}
+
+		sizeVerified, err = seeker.seekToMipBlock(storedBytes, skipped)
 		if err != nil {
 			return mipPayload{}, err
 		}
 	} else {
-		for i, entry := range table[:last] {
+		for i, entry := range table[:index] {
 			if err := discardBlockBody(r, int64(entry.Size)); err != nil {
 				return mipPayload{}, fmt.Errorf("%w: mipmap %d: %w", ErrSkipBlockBody, i, err)
 			}
 		}
 	}
 
-	entry := table[last]
+	entry := table[index]
 
 	var mipData []byte
 
@@ -478,9 +560,9 @@ func (d *Decoder) readMip(r io.Reader, limits readLimits) (mipPayload, error) {
 			input.remaining = min(input.remaining, unbufferedBytes)
 		}
 
-		mipData, err = d.readStreamedLZ4Mip(r, entry, last, expectedSize, sizeVerified)
+		mipData, err = d.readStreamedLZ4Mip(r, entry, index, expectedSize, sizeVerified)
 	} else {
-		mipData, err = d.readLargestMipBlock(r, entry, last, expectedSize, sizeVerified)
+		mipData, err = d.readMipBlock(r, entry, index, expectedSize, sizeVerified)
 	}
 
 	if err != nil {
@@ -550,8 +632,8 @@ func unpremultiplyDDS(pix []byte) {
 	}
 }
 
-// readLargestMipBlock reads the selected table entry and decompresses LZ4 bodies.
-func (d *Decoder) readLargestMipBlock(
+// readMipBlock reads the selected table entry and decompresses LZ4 bodies.
+func (d *Decoder) readMipBlock(
 	r io.Reader,
 	entry blockHeader,
 	index, expectedSize int,
@@ -710,9 +792,9 @@ func classifyBlockTableMagic(magic []byte, err error) (bool, error) {
 	return isBlockTableMagic(magic), nil
 }
 
-// seekToLargestBlock reports whether it verified the body size against the input's end.
+// seekToMipBlock reports whether it verified the body size against the input's end.
 // If SeekEnd fails, consume the smaller bodies through the bounded reader.
-func (r *limitedReadSeeker) seekToLargestBlock(storedBytes, largestBytes int64) (bool, error) {
+func (r *limitedReadSeeker) seekToMipBlock(storedBytes, skippedBytes int64) (bool, error) {
 	position, err := r.seeker.Seek(0, io.SeekCurrent)
 	if err != nil {
 		return false, fmt.Errorf("%w: %w", ErrSkipBlockBody, err)
@@ -723,7 +805,6 @@ func (r *limitedReadSeeker) seekToLargestBlock(storedBytes, largestBytes int64) 
 	}
 
 	end, endErr := r.seeker.Seek(0, io.SeekEnd)
-	skippedBytes := storedBytes - largestBytes
 	destination := position
 
 	var available int64

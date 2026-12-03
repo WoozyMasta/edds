@@ -25,6 +25,7 @@ and this project adheres to [Semantic Versioning][].
 
 ### Fixed
 
+* Recognize legacy BGRX8 headers in DayZ UI textures.
 * Validate texture geometry, mip tables, and LZ4 framing.
   Limit allocations for truncated blocks
   and reject impossible LZ4 output sizes before allocating.

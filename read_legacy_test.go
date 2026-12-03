@@ -149,6 +149,34 @@ func TestReadLegacyRawPayloads(t *testing.T) {
 	}
 }
 
+// TestInspectLegacyBGRX8 checks that classic DDS masks select opaque BGRX pixels.
+func TestInspectLegacyBGRX8(t *testing.T) {
+	t.Parallel()
+
+	header := newReadFixtureHeader(t)
+	header.PixelFormat.Flags = bcn.DDSPFRGB
+	header.PixelFormat.RBitMask = 0x00ff0000
+	header.PixelFormat.GBitMask = 0x0000ff00
+	header.PixelFormat.BBitMask = 0x000000ff
+	header.PixelFormat.ABitMask = 0
+
+	const body = BlockMagicCOPY + "\x04\x00\x00\x00" + "\x19\x0f\x05\x00"
+
+	data := makeReadFixture(t, header, nil, body)
+
+	meta, err := DecodeMetadata(bytes.NewReader(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if meta.Format != bcn.FormatBGRX8 {
+		t.Fatalf("format = %s, want BGRX8", meta.Format)
+	}
+
+	img, err := DecodeMip(bytes.NewReader(data), 0, nil)
+	assertLegacyPixels(t, img, err, []color.NRGBA{{R: 5, G: 15, B: 25, A: 255}})
+}
+
 // TestReadLegacyDX10Offset checks a short DX10 body on the file and seekable paths.
 func TestReadLegacyDX10Offset(t *testing.T) {
 	t.Parallel()
