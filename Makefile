@@ -11,13 +11,19 @@ FUZZ_TIME       ?= 20s
 
 .NOTPARALLEL:
 
-.PHONY: check-fast check ci
+.PHONY: check-fast check ci ci-debian
 
 check-fast: markdown-lint verify tidy vet align-fix lint-fix test
 check: check-fast test-386 test-race vulncheck fuzz
-ci: download tools-ci verify tidy-check vulncheck vet align lint test test-386
+ci: download tools-ci verify tidy-check vulncheck vet align lint test-all
 
-.PHONY: test test-386 test-race
+ci-debian:
+	MSYS_NO_PATHCONV=1 docker run --rm -v "$(CURDIR):/ci" -w /ci docker.io/golang:1-trixie \
+		sh -c 'make ci'
+
+.PHONY: test-all test test-386 test-race
+
+test-all: test test-386 test-race
 
 test:
 	$(GO) test ./...
@@ -68,11 +74,7 @@ tidy:
 	$(GO) mod tidy
 
 tidy-check:
-	@$(GO) mod tidy
-	@test -z "$$(git status --porcelain -- go.mod go.sum)" || { \
-		echo "go mod tidy: repository is not tidy"; \
-		exit 1; \
-	}
+	$(GO) mod tidy -diff
 
 fmt:
 	$(LINTER) fmt ./...
