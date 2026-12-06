@@ -2,7 +2,7 @@
 
 Minimal EDDS reader/writer for Arma/DayZ with LZ4 chunk-stream support.
 
-`edds` reads and writes EDDS files (DDS header + block table + block bodies),
+[edds] reads and writes EDDS files (DDS header + block table + block bodies),
 supports COPY/LZ4 blocks, and decodes the largest mipmap into NRGBA.
 
 ## Implemented
@@ -191,3 +191,13 @@ Use a fresh instance to continue processing.
 * `BC2` (`DXT3`), `BC4`, and `BC5` may decode in tooling
   but may not display correctly in-game/Workbench.
 * EDDS input maps to a single 2D texture.
+
+## Disclaimer
+
+This is an independent project and is not affiliated with,
+endorsed by, or authorized by Bohemia Interactive a.s.
+
+All referenced trademarks and product names belong to their respective owners
+and are used solely for identification and compatibility purposes.
+
+[edds]: https://pkg.go.dev/github.com/woozymasta/edds
