@@ -14,7 +14,12 @@ and this project adheres to [Semantic Versioning][].
 ### Removed
 -->
 
-## Unreleased
+## [0.5.0][] - 2026-12-07
+
+### Added
+
+* `DecodeMetadata` and `DecodeMip` for inspecting texture metadata
+  and decoding individual mip levels.
 
 ### Changed
 
@@ -22,6 +27,8 @@ and this project adheres to [Semantic Versioning][].
 * Reduce allocations when writing mip chains
   with LZ4 compression or channel swizzles.
 * Remove the direct dependency on `golang.org/x/sys`.
+* Lower the minimum supported Go version from 1.25 to 1.22.
+* Update BCn to v0.8.0 and LZ4 to v4.1.35.
 
 ### Fixed
 
@@ -43,6 +50,8 @@ and this project adheres to [Semantic Versioning][].
 * Preserve Unix permission bits when replacing a regular file
   if the owner and group match the temporary file.
 * Report short EDDS block writes as `io.ErrShortWrite`.
+
+[0.5.0]: https://github.com/WoozyMasta/edds/compare/v0.4.0...v0.5.0
 
 ## [0.4.0][] - 2026-08-02
 
